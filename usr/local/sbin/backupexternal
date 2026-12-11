@@ -15,6 +15,19 @@ mnt=/run/backupexternal
 snap=/.snapshots/backupexternal
 
 [ -e "$dev" ] || { echo 'Plug in the brenbackup drive first.' >&2; exit 1; }
+# Never back up empty mount points in place of the user's files.
+root_uuid=$(findmnt -nro UUID -M /)
+[ -n "$root_uuid" ] &&
+    [ "$(findmnt -nro FSROOT -M /.snapshots)" = /@snapshots ] &&
+    [ "$root_uuid" = "$(findmnt -nro UUID -M /.snapshots)" ] ||
+    { echo 'Mount @snapshots on the root filesystem first.' >&2; exit 1; }
+root_id=$(btrfs inspect-internal rootid /)
+set -- /home/bren /etc /usr/local /root
+for dir do
+    [ "$(findmnt -nro TARGET -T "$dir")" = / ] &&
+        [ "$(btrfs inspect-internal rootid "$dir")" = "$root_id" ] ||
+        { echo "$dir must belong to the root subvolume." >&2; exit 1; }
+done
 exec 9>/run/backupexternal.lock
 flock -n 9 || { echo 'A backup is already running.' >&2; exit 1; }
 
@@ -39,10 +52,11 @@ restic unlock
 # paths in a private mount namespace, so the backup records the real paths.
 btrfs subvolume snapshot -r / "$snap" >/dev/null
 unshare -m sh -ec '
-    for p in /home/bren /etc /usr/local /root; do mount --bind "$1$p" "$p"; done
+    snap=$1; shift
+    for p do mount --bind "$snap$p" "$p"; done
     exec restic backup --one-file-system --exclude-caches \
         --exclude=/home/bren/.cache --exclude=/home/bren/.local/share/Steam \
-        /home/bren /etc /usr/local /root' sh "$snap"
+        "$@"' sh "$snap" "$@"
 restic forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 12
 # Reads a random 5% of the stored data each run, so corruption shows up over time.
 restic check --read-data-subset=5%

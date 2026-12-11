@@ -10,24 +10,22 @@ for p in /sys/class/backlight/*; do
 done
 
 # Look up the battery each tick: it can register after statusd starts.
-bat_str() {
+read_battery() {
+    bat=n/a
     for p in /sys/class/power_supply/*; do
         [ -r "$p/type" ] || continue
         IFS= read -r type < "$p/type" || type=""
         if [ "$type" = "Battery" ] && [ -r "$p/capacity" ]; then
             IFS= read -r capacity < "$p/capacity" || capacity="n/a"
-            printf '%s%%' "$capacity"
+            bat=$capacity%
             return
         fi
     done
-    printf 'n/a'
 }
 
-bright_str() {
-    [ -n "$BACKLIGHT_DIR" ] || {
-        printf 'n/a'
-        return
-    }
+read_brightness() {
+    bri=n/a
+    [ -n "$BACKLIGHT_DIR" ] || return 0
 
     IFS= read -r max < "$BACKLIGHT_DIR/max_brightness" || max=0
 
@@ -38,9 +36,9 @@ bright_str() {
     fi
 
     if [ "$max" -gt 0 ] 2>/dev/null; then
-        printf '%d%%' "$((cur * 100 / max))"
+        bri=$((cur * 100 / max))%
     else
-        printf '0%%'
+        bri=0%
     fi
 }
 
@@ -182,8 +180,6 @@ trap 'kill -- "-$watcher" 2>/dev/null || :; rm -f "$vol_file"' EXIT
 # PIPE: the bar's reader went away.
 trap 'exit' HUP INT TERM PIPE
 
-bat="n/a"
-bri="n/a"
 vol="n/a"
 net="off"
 
@@ -191,8 +187,8 @@ tick=0
 
 while :; do
     { IFS= read -r v < "$vol_file"; } 2>/dev/null && vol=$v
-    bat="$(bat_str)"
-    bri="$(bright_str)"
+    read_battery
+    read_brightness
 
     if [ "$tick" -eq 0 ] || [ "$tick" -ge 5 ]; then
         # dwlb reads ^ as the start of a command; ^^ prints a literal ^.

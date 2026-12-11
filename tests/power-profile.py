@@ -174,7 +174,7 @@ class Profiles(unittest.TestCase):
         self.run_script(MENU, TEST_SELECTION='arbitrary', success=False)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual((self.runtime / 'actions').read_text(), actions)
-        self.assertIn('profile (performance):', (self.runtime / 'menu-args').read_text())
+        self.assertIn('--prompt-text profile: performance ', (self.runtime / 'menu-args').read_text())
         self.assertEqual((self.runtime / 'menu-input').read_text(),
                          'battery-saver\nnormal\nperformance\n')
 

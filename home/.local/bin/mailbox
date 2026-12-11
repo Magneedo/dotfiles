@@ -23,6 +23,10 @@ import sys
 
 HOST = "brendynmarroquin.xyz"
 FROM = "bren <bren@brendynmarroquin.xyz>"
+# Dovecot 2.4 (the VPS moved from 2.3 with Debian 13 on 2026-11-15) no longer runs
+# mail commands as $USER: without -u they fail with "One of -u, -F, -A or
+# --no-userdb-lookup must be provided".
+USER = "bren"
 
 
 def ssh(command, data=b""):
@@ -38,7 +42,12 @@ def ssh(command, data=b""):
 
 
 def doveadm(*args):
-    return ssh("doveadm " + shlex.join(args))
+    # -u is a command option, not a global one, so it can't lead. doveadm also
+    # takes it after the arguments (multiword commands, search queries), but not
+    # after "--", which protects option-looking query values: insert it before that.
+    args = list(args)
+    i = args.index("--") if "--" in args else len(args)
+    return ssh("doveadm " + shlex.join(args[:i] + ["-u", USER] + args[i:]))
 
 
 def fetch(uid, box):
@@ -148,7 +157,7 @@ def send():
     ssh("/usr/sbin/sendmail -t -oi", data)
     print("Sent", m["Message-ID"], flush=True)
     try:
-        ssh("doveadm save -m Sent && doveadm flags add '\\Seen' mailbox Sent header Message-ID "
+        ssh(f"doveadm save -u {USER} -m Sent && doveadm flags add -u {USER} '\\Seen' mailbox Sent header Message-ID "
             + shlex.quote(m["Message-ID"]), data)
     except SystemExit:
         sys.exit("mailbox: sent, but saving the copy in Sent failed; don't send it again")

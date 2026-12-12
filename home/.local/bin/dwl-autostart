@@ -61,16 +61,11 @@ swayidle -w timeout 600 'swaylock -f' \
     before-sleep 'swaylock -f' after-resume 'wlopm --on \*' >/dev/null 2>&1 &
 
 (
-    while ! pgrep -u "$uid" -x dwlb >/dev/null 2>&1; do
-        sleep 0.05
-    done
-
     "$HOME/.local/bin/statusd" |
         while IFS= read -r status; do
-            # Each call redraws every bar, so skip unchanged lines.
+            # Retry on the next tick if the bar has not opened its socket.
             [ "$status" = "${last-}" ] && continue
-            last=$status
-            dwlb -status all "$status"
+            if dwlb -status-checked all "$status"; then last=$status; fi
         done
 ) >"$logdir/dwlb-status.log" 2>&1 &
 

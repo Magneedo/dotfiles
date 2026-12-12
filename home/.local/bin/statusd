@@ -146,10 +146,10 @@ net_str() {
     }
 
     case "$iface" in
-        eth*|en*|enx*)
+        eth*|en*)
             printf 'eth'
             ;;
-        wl*|wlan*)
+        wl*)
             printf 'wifi'
             ;;
         *)

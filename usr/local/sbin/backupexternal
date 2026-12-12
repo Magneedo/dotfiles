@@ -47,10 +47,18 @@ mount -o noatime,nosuid,nodev,noexec "$dev" "$mnt"
 export RESTIC_REPOSITORY="$mnt/restic" RESTIC_PASSWORD_FILE=/etc/usb-backup/password
 export RESTIC_CACHE_DIR=/var/cache/restic
 restic unlock
-# Back up a read-only snapshot, so everything (a running VM's disk too) is
+# Back up a read-only snapshot, so each included file is
 # copied as it was at one moment. Its directories are bound over the real
 # paths in a private mount namespace, so the backup records the real paths.
 btrfs subvolume snapshot -r / "$snap" >/dev/null
+# Btrfs leaves empty directories with inode 2 for nested subvolumes.
+# Refuse an incomplete backup before saving or pruning any snapshots.
+for dir do
+    nested=$(find "$snap$dir" -xdev \
+        \( -path "$snap/home/bren/.cache" -o -path "$snap/home/bren/.local/share/Steam" \) -prune \
+        -o -type d -inum 2 -print -quit)
+    [ -z "$nested" ] || { echo "Nested subvolume needs a separate backup: ${nested#"$snap"}" >&2; exit 1; }
+done
 unshare -m sh -ec '
     snap=$1; shift
     for p do mount --bind "$snap$p" "$p"; done

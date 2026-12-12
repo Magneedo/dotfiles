@@ -133,8 +133,10 @@ password):
   be plugged in. It uses restic, encrypted with `/etc/usb-backup/password`
   (also in Bitwarden), and saves `/home/bren` (without `.cache`, Steam and
   anything with a `CACHEDIR.TAG`), `/etc`, `/usr/local` and `/root`, read from a
-  temporary read-only snapshot so everything, a running VM's disk included, is
-  copied as it was at one moment. It keeps 7 daily, 4 weekly and 12 monthly
+  temporary read-only snapshot. Nested subvolumes need a separate backup.
+  If the snapshot contains a subvolume placeholder outside the two excluded
+  paths, the script stops before saving or pruning. Shut down a VM first for
+  a consistent disk image. Restic keeps 7 daily, 4 weekly and 12 monthly
   backups, then checks the repository and reads back a random 5% of its data.
   Unplug the drive when it says it's done.
 

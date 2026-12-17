@@ -10,6 +10,7 @@ tmux="tmux -L brenbots"
 # As in dwl-session, so agents started over SSH keep their state here too.
 export CLAUDE_CONFIG_DIR="$HOME/Vault/Agents/.claude"
 export CODEX_HOME="$HOME/Vault/Agents/.codex"
+export GEMINI_HOME="$HOME/Vault/Agents/.gemini"
 
 # Over SSH (from the phone) there is no Wayland. Give the agents the laptop's
 # session, if one is running, for pop-ups, the clipboard and the agent desk.

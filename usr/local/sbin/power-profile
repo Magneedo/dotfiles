@@ -56,18 +56,41 @@ mkdir -p "$state_dir"
 exec 9>"$state_dir/lock"
 flock -x 9
 
+# Prefer any connected mains adapter. Duplicate uevents and resume with
+# unchanged power must preserve a manual selection.
+ac=
+for supply in /sys/class/power_supply/*; do
+    [ -r "$supply/type" ] && [ -r "$supply/online" ] || continue
+    IFS= read -r type < "$supply/type" && [ "$type" = Mains ] || continue
+    IFS= read -r online < "$supply/online" || continue
+    case "$online" in
+        1) ac=1; break ;;
+        0) ac=0 ;;
+    esac
+done
+
 profile=$action
 if [ "$profile" = resume ]; then
     profile=normal
+    previous=
     if [ -f "$state_dir/profile" ]; then
-        IFS= read -r profile < "$state_dir/profile"
+        read -r profile previous < "$state_dir/profile"
+        case "$profile" in
+            normal|performance|battery-saver) ;;
+            *) fail "invalid saved profile: $profile" ;;
+        esac
     fi
+    case "$ac:$previous" in
+        1:0|1:) profile=normal ;;
+        0:1|0:) profile=battery-saver ;;
+    esac
+    ac=${ac:-$previous}
 fi
 
 case "$profile" in
-    battery-saver) target_preference=power; turbo=1 ;;
-    normal) target_preference=balance_performance; turbo=0 ;;
-    performance) target_preference=performance; turbo=0 ;;
+    battery-saver) target_preference=power; turbo=1; boost=0; wifi_ps=on ;;
+    normal) target_preference=balance_performance; turbo=0; boost=1; wifi_ps=off ;;
+    performance) target_preference=performance; turbo=0; boost=1; wifi_ps=off ;;
     *) fail "invalid saved profile: $profile" ;;
 esac
 
@@ -86,14 +109,25 @@ for policy in "$cpu"/cpufreq/policy*; do
 done
 
 printf '%s\n' "$turbo" > "$cpu/intel_pstate/no_turbo"
+if [ -w "$cpu/intel_pstate/hwp_dynamic_boost" ]; then
+    printf '%s\n' "$boost" > "$cpu/intel_pstate/hwp_dynamic_boost"
+fi
 for policy in "$cpu"/cpufreq/policy*; do
     # The adaptive governor permits EPP changes, including performance EPP.
     printf '%s\n' powersave > "$policy/scaling_governor"
     printf '%s\n' "$target_preference" > "$policy/energy_performance_preference"
 done
+if command -v iw >/dev/null 2>&1; then
+    for wdir in /sys/class/net/*/wireless; do
+        [ -d "$wdir" ] || continue
+        iface=${wdir%/wireless}
+        iface=${iface##*/}
+        iw dev "$iface" set power_save "$wifi_ps" 2>/dev/null || true
+    done
+fi
 
 get_profile
 [ "$current" = "$profile" ] || fail 'settings did not take effect'
 trap 'rm -f "$state_dir/profile.tmp"' 0
-printf '%s\n' "$profile" > "$state_dir/profile.tmp"
+printf '%s%s\n' "$profile" "${ac:+ $ac}" > "$state_dir/profile.tmp"
 mv -f "$state_dir/profile.tmp" "$state_dir/profile"

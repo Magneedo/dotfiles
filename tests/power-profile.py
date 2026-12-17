@@ -11,9 +11,9 @@ REPO = Path(__file__).resolve().parent.parent
 HELPER = '/usr/local/sbin/power-profile'
 MENU = REPO / 'home/.local/bin/tofi-power-profile'
 MODES = {
-    'battery-saver': ('power', '1'),
-    'normal': ('balance_performance', '0'),
-    'performance': ('performance', '0'),
+    'battery-saver': ('power', '1', '0'),
+    'normal': ('balance_performance', '0', '1'),
+    'performance': ('performance', '0', '1'),
 }
 
 
@@ -31,6 +31,7 @@ class Profiles(unittest.TestCase):
         (self.cpu / 'intel_pstate').mkdir(parents=True)
         (self.cpu / 'intel_pstate/status').write_text('active\n')
         (self.cpu / 'intel_pstate/no_turbo').write_text('0\n')
+        (self.cpu / 'intel_pstate/hwp_dynamic_boost').write_text('1\n')
         (self.cpu / 'intel_pstate/min_perf_pct').write_text('10\n')
         (self.cpu / 'intel_pstate/max_perf_pct').write_text('100\n')
         self.policies = [self.cpu / 'cpufreq' / name
@@ -80,12 +81,13 @@ class Profiles(unittest.TestCase):
                 for path in self.cpu.rglob('*') if path.is_file()}
 
     def assert_profile(self, profile):
-        preference, turbo = MODES[profile]
+        preference, turbo, boost = MODES[profile]
         self.assertEqual((self.cpu / 'intel_pstate/no_turbo').read_text(), turbo + '\n')
+        self.assertEqual((self.cpu / 'intel_pstate/hwp_dynamic_boost').read_text(), boost + '\n')
         for policy in self.policies:
             self.assertEqual((policy / 'scaling_governor').read_text(), 'powersave\n')
             self.assertEqual((policy / 'energy_performance_preference').read_text(), preference + '\n')
-        self.assertEqual(self.state.read_text(), profile + '\n')
+        self.assertEqual(self.state.read_text().split()[0], profile)
         self.assertEqual(self.run_script(HELPER, 'status', uid=1000).stdout.strip(), profile)
 
     def test_every_transition_and_limits(self):
@@ -145,12 +147,31 @@ class Profiles(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.run_script(hook, 'post', 'suspend')
         self.assert_profile('performance')
+        self.state.unlink()  # /run is empty on a fresh boot.
         self.run_script(REPO / 'etc/local.d/power-profile.start')
         self.assert_profile('normal')
         self.state.write_text('invalid\n')
         before = self.snapshot()
         self.run_script(HELPER, 'resume', success=False)
         self.assertEqual(self.snapshot(), before)
+
+    def test_power_events_and_resume(self):
+        supply = self.root / 'sys/class/power_supply/AC'
+        supply.mkdir(parents=True)
+        (supply / 'type').write_text('Mains\n')
+        online = supply / 'online'
+        online.write_text('0\n')
+        self.run_script(REPO / 'etc/local.d/power-profile.start')
+        self.assert_profile('battery-saver')
+        online.write_text('1\n')
+        self.run_script(HELPER, 'resume')
+        self.assert_profile('normal')
+        self.run_script(HELPER, 'performance')
+        self.run_script(HELPER, 'resume')
+        self.assert_profile('performance')
+        online.write_text('0\n')
+        self.run_script(REPO / 'etc/elogind/system-sleep/power-profile', 'post', 'suspend')
+        self.assert_profile('battery-saver')
 
     def test_concurrent_switches_save_the_applied_profile(self):
         processes = [subprocess.Popen(self.command(HELPER, mode),
@@ -223,6 +244,10 @@ class Installation(unittest.TestCase):
                 installed = root / relative
                 self.assertEqual(installed.read_bytes(), (REPO / relative).read_bytes())
                 self.assertEqual(installed.stat().st_mode & 0o777, 0o755)
+            udev = root / 'etc/udev/rules.d/90-power-profile.rules'
+            self.assertEqual(udev.read_bytes(),
+                             (REPO / 'etc/udev/rules.d/90-power-profile.rules').read_bytes())
+            self.assertEqual(udev.stat().st_mode & 0o777, 0o644)
             self.assertFalse((root / 'run').exists())
             self.assertFalse((root / 'usr/local/bin/tofi-power-profile').exists())
             self.assertEqual(list((root / 'etc').glob('.doas-power-profile.*')), [])

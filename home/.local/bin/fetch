@@ -1,9 +1,44 @@
 #!/bin/sh
 host="artix"
 os='Artix Linux'
-kernel="$(uname -sr)"
-uptime="$(uptime -p 2>/dev/null | sed 's/^up //')"
-if command -v pacman >/dev/null 2>&1; then
+if [ -r /proc/sys/kernel/ostype ] && [ -r /proc/sys/kernel/osrelease ]; then
+	IFS= read -r _ostype < /proc/sys/kernel/ostype
+	IFS= read -r _osrel < /proc/sys/kernel/osrelease
+	kernel="$_ostype $_osrel"
+else
+	kernel="$(uname -sr)"
+fi
+
+if [ -r /proc/uptime ]; then
+	IFS=. read -r _sec _ < /proc/uptime
+	_days=$((_sec / 86400))
+	_hrs=$(((_sec % 86400) / 3600))
+	_mins=$(((_sec % 3600) / 60))
+	uptime=""
+	if [ "$_days" -gt 0 ]; then
+		uptime="$_days day"
+		[ "$_days" -eq 1 ] || uptime="${uptime}s"
+	fi
+	if [ "$_hrs" -gt 0 ]; then
+		uptime="${uptime:+$uptime, }$_hrs hour"
+		[ "$_hrs" -eq 1 ] || uptime="${uptime}s"
+	fi
+	if [ "$_mins" -gt 0 ] || [ -z "$uptime" ]; then
+		uptime="${uptime:+$uptime, }$_mins minute"
+		[ "$_mins" -eq 1 ] || uptime="${uptime}s"
+	fi
+else
+	uptime="$(uptime -p 2>/dev/null | sed 's/^up //')"
+fi
+
+if [ -d /var/lib/pacman/local ]; then
+	set -- /var/lib/pacman/local/*/
+	if [ -d "$1" ]; then
+		packages=$#
+	else
+		packages=0
+	fi
+elif command -v pacman >/dev/null 2>&1; then
 	packages="$(pacman -Qq 2>/dev/null | wc -l)"
 else
 	packages='n/a'
@@ -13,15 +48,16 @@ bold=''
 blue=''
 grey=''
 reset=''
-if command -v tput >/dev/null 2>&1; then
-	bold="$(tput bold 2> /dev/null)"
-	reset="$(tput sgr0 2> /dev/null)"
-fi
-# Directory blue (ANSI 4) and #bbbbbb info, only where they can be reset.
-if [ -n "$reset" ]; then
-	blue="$(tput setaf 4 2> /dev/null)"
-	grey="$(printf '\033[38;2;187;187;187m')"
-fi
+case "${TERM:-}" in
+	''|dumb) ;;
+	*)
+		esc=$(printf '\033')
+		bold="${esc}[1m"
+		blue="${esc}[34m"
+		grey="${esc}[38;2;187;187;187m"
+		reset="${esc}[0m"
+		;;
+esac
 lc="${reset}${bold}${blue}"         # labels
 nc="${reset}${bold}${blue}"         # user and hostname
 ic="${reset}${grey}"                # info

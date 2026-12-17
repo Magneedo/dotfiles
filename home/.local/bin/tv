@@ -12,21 +12,41 @@ base=${api%/player_api.php}
 get() {
     curl -fsSG --data-urlencode "username=$user" --data-urlencode "password=$pass" "$@" "$api"
 }
-sel=$(
-    {
-        get -d action=get_live_streams |
-            jq -r --arg b "$base/live/$user/$pass" 'arrays[] | "Live \(.name) \($b)/\(.stream_id).ts"'
-        get -d action=get_vod_streams |
-            jq -r --arg b "$base/movie/$user/$pass" 'arrays[] | "Movie \(.name) \($b)/\(.stream_id).\(.container_extension)"'
-        get -d action=get_series | jq -r 'arrays[] | "Series \(.name) \(.series_id)"'
-    } | fzf --with-nth=..-2
-) || exit 0
-case $sel in Series*)
+
+tmp=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/tv.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# Keep account details out of the temporary lists.
+get -d action=get_live_streams |
+    jq -r 'arrays[] | "Live \(.name) \(.stream_id).ts"' \
+    > "$tmp/live" &
+p1=$!
+get -d action=get_vod_streams |
+    jq -r 'arrays[] | "Movie \(.name) \(.stream_id).\(.container_extension)"' \
+    > "$tmp/vod" &
+p2=$!
+get -d action=get_series |
+    jq -r 'arrays[] | "Series \(.name) \(.series_id)"' \
+    > "$tmp/series" &
+p3=$!
+wait "$p1" "$p2" "$p3"
+
+sel=$(cat "$tmp/live" "$tmp/vod" "$tmp/series" | fzf --with-nth=..-2) || exit 0
+rm -rf "$tmp"
+trap - EXIT
+case $sel in
+Live*) kind=live ;;
+Movie*) kind=movie ;;
+Series*)
+    kind=series
     sel=$(
         get -d action=get_series_info -d "series_id=${sel##* }" |
-            jq -r --arg b "$base/series/$user/$pass" '.episodes[]?[] | "Episode \(.title) \($b)/\(.id).\(.container_extension)"' |
+            jq -r '.episodes[]?[] | "Episode \(.title) \(.id).\(.container_extension)"' |
             fzf --with-nth=2..-2
     ) || exit 0
+    ;;
+*) exit 1 ;;
 esac
 title=${sel% *}
-exec mpv --force-media-title="${title#* }" "${sel##* }"
+exec mpv --force-media-title="${title#* }" "$base/$kind/$user/$pass/${sel##* }"

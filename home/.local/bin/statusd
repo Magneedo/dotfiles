@@ -158,51 +158,156 @@ net_str() {
     esac
 }
 
-# A watcher (this script again, in a process group of its own) keeps the volume
-# in a file and asks PipeWire only when a sink or the default output changes;
-# asking every tick cost more than everything else here together. It asks again
-# whenever PipeWire (re)starts.
+# dwlb reads ^ as the start of a command; ^^ prints a literal ^.
+refresh_net() {
+    raw=$(net_str) || raw="off"
+    case "$raw" in
+        *'^'*)
+            net=""
+            while :; do
+                case "$raw" in
+                    *'^'*)
+                        net="${net}${raw%%'^'*}^^"
+                        raw=${raw#*'^'}
+                        ;;
+                    *)
+                        net="${net}${raw}"
+                        break
+                        ;;
+                esac
+            done
+            ;;
+        *)
+            net=$raw
+            ;;
+    esac
+}
+
+# Event watchers run in one process group and poke a FIFO when volume,
+# brightness, power supply, network routes or the minute clock change.
 vol_save() { printf '%s\n' "$(vol_str)" > "$vol_file"; }
 if [ "${1-}" = watch ]; then
-    vol_file=$2
-    while :; do
-        vol_save
-        pactl subscribe 2>/dev/null | while read -r _ _ _ kind _; do
-            case "$kind" in sink | server) vol_save ;; esac
+    dir=$2
+    fifo=$dir/wake
+    vol_file=$dir/vol
+
+    (
+        while :; do
+            vol_save
+            printf 'v\n' > "$fifo" 2>/dev/null || exit 0
+            pactl subscribe 2>/dev/null | while read -r _ _ _ kind _; do
+                case "$kind" in
+                    sink | server)
+                        vol_save
+                        printf 'v\n' > "$fifo" 2>/dev/null || exit 0
+                        ;;
+                esac
+            done
+            sleep 1
         done
-        sleep 1
-    done
+    ) &
+
+    if [ -n "$BACKLIGHT_DIR" ] && [ -e "$BACKLIGHT_DIR/brightness" ] &&
+            command -v inotifywait >/dev/null 2>&1; then
+        (
+            inotifywait -m -q -e modify,close_write "$BACKLIGHT_DIR/brightness" 2>/dev/null |
+                while IFS= read -r _; do
+                    printf 'b\n' > "$fifo" 2>/dev/null || exit 0
+                done
+        ) &
+    fi
+
+    if command -v ip >/dev/null 2>&1; then
+        (
+            ip monitor route 2>/dev/null |
+                while IFS= read -r _; do
+                    printf 'n\n' > "$fifo" 2>/dev/null || exit 0
+                done
+        ) &
+    fi
+
+    if command -v udevadm >/dev/null 2>&1; then
+        (
+            udevadm monitor --udev --subsystem-match=power_supply \
+                --subsystem-match=rfkill --subsystem-match=backlight 2>/dev/null |
+                while IFS= read -r line; do
+                    case "$line" in
+                        UDEV*) printf 'u\n' > "$fifo" 2>/dev/null || exit 0 ;;
+                    esac
+                done
+        ) &
+    fi
+
+    # Align timer ticks to the top of each minute (clock shows minutes only).
+    (
+        while :; do
+            sec=$(date +%S)
+            sec=${sec#0}
+            sleep $((60 - ${sec:-0}))
+            printf 't\n' > "$fifo" 2>/dev/null || exit 0
+        done
+    ) &
+
+    wait
+    exit 0
 fi
-vol_file=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/statusd-vol.XXXXXX")
-setsid "$0" watch "$vol_file" &
+
+dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/statusd.XXXXXX")
+fifo=$dir/wake
+vol_file=$dir/vol
+mkfifo "$fifo"
+exec 3<>"$fifo"
+
+setsid "$0" watch "$dir" &
 watcher=$!
-trap 'kill -- "-$watcher" 2>/dev/null || :; rm -f "$vol_file"' EXIT
+trap 'kill -- "-$watcher" 2>/dev/null || kill "$watcher" 2>/dev/null || :; rm -rf "$dir"' EXIT
 # PIPE: the bar's reader went away.
 trap 'exit' HUP INT TERM PIPE
 
 vol="n/a"
 net="off"
+bat="n/a"
+bri="n/a"
+clock=""
+last=""
 
-tick=0
+emit() {
+    line=$(printf '[ ^lm(tofi-power)^rm(tofi-power-profile)bat %s^rm()^lm() | ^lm(bluefilter menu)^us(brightnessctl -q set 1%%+)^ds(brightnessctl -q set 1%%-)bri %s^ds()^us()^lm() | ^lm(wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle)^rm(tofi-audio)^us(wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 1%%+)^ds(wpctl set-volume @DEFAULT_AUDIO_SINK@ 1%%-)vol %s^ds()^us()^rm()^lm() | ^lm(tofi-net)net %s^lm() | ^lm(bar-panel calendar)^rm(bar-panel history)%s^rm()^lm() ]' \
+        "$bat" "$bri" "$vol" "$net" "$clock")
+    [ "$line" = "$last" ] && return 0
+    last=$line
+    printf '%s\n' "$line"
+}
 
-while :; do
-    { IFS= read -r v < "$vol_file"; } 2>/dev/null && vol=$v
-    read_battery
-    read_brightness
+{ IFS= read -r v < "$vol_file"; } 2>/dev/null && vol=$v
+read_battery
+read_brightness
+refresh_net
+clock=$(date '+%b %-d, %-I:%M %p')
+emit
 
-    if [ "$tick" -eq 0 ] || [ "$tick" -ge 5 ]; then
-        # dwlb reads ^ as the start of a command; ^^ prints a literal ^.
-        net="$(net_str | sed 's/\^/^^/g')"
-        tick=0
-    fi
-
-    printf '[ ^lm(tofi-power)^rm(tofi-power-profile)bat %s^rm()^lm() | ^lm(bluefilter menu)^us(brightnessctl -q set 1%%+)^ds(brightnessctl -q set 1%%-)bri %s^ds()^us()^lm() | ^lm(wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle)^rm(tofi-audio)^us(wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 1%%+)^ds(wpctl set-volume @DEFAULT_AUDIO_SINK@ 1%%-)vol %s^ds()^us()^rm()^lm() | ^lm(tofi-net)net %s^lm() | ^lm(bar-panel calendar)^rm(bar-panel history)%s^rm()^lm() ]\n' \
-        "$bat" \
-        "$bri" \
-        "$vol" \
-        "$net" \
-        "$(date '+%b %-d, %-I:%M %p')"
-
-    tick=$((tick + 1))
-    sleep 1
+while IFS= read -r ev <&3; do
+    case "$ev" in
+        v)
+            { IFS= read -r v < "$vol_file"; } 2>/dev/null && vol=$v
+            ;;
+        b)
+            read_brightness
+            ;;
+        n)
+            refresh_net
+            ;;
+        u)
+            read_battery
+            read_brightness
+            refresh_net
+            ;;
+        t)
+            read_battery
+            read_brightness
+            refresh_net
+            clock=$(date '+%b %-d, %-I:%M %p')
+            ;;
+    esac
+    emit
 done

@@ -61,12 +61,17 @@ swayidle -w timeout 600 'swaylock -f' \
     before-sleep 'swaylock -f' after-resume 'wlopm --on \*' >/dev/null 2>&1 &
 
 (
-    "$HOME/.local/bin/statusd" |
-        while IFS= read -r status; do
-            # Retry on the next tick if the bar has not opened its socket.
-            [ "$status" = "${last-}" ] && continue
-            if dwlb -status-checked all "$status"; then last=$status; fi
+    "$HOME/.local/bin/statusd" | (
+        # Allow a slow bar startup, then rely on the next status update.
+        IFS= read -r status || exit 0
+        tries=0
+        while ! dwlb -status-checked all "$status"; do
+            tries=$((tries + 1))
+            [ "$tries" -lt 50 ] || break
+            sleep 0.1
         done
+        exec dwlb -status-stdin all
+    )
 ) >"$logdir/dwlb-status.log" 2>&1 &
 
 # Keep the compositor's visibility snapshot for notification hooks.

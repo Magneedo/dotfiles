@@ -41,6 +41,11 @@ for path in usr/local/sbin/power-profile usr/local/bin/hibernate \
         etc/elogind/system-sleep/power-profile; do
     install -Dm0755 "$path" "$install_root/$path"
 done
+install -Dm0644 etc/udev/rules.d/90-power-profile.rules \
+    "$install_root/etc/udev/rules.d/90-power-profile.rules"
+if [ -z "$install_root" ] && command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules 2>/dev/null || true
+fi
 
 if ! cmp -s "$candidate" "$policy"; then
     if [ ! -e "$policy.before-power-profile" ]; then

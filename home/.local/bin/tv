@@ -12,15 +12,26 @@ base=${api%/player_api.php}
 get() {
     curl -fsSG --data-urlencode "username=$user" --data-urlencode "password=$pass" "$@" "$api"
 }
-sel=$(
-    {
-        get -d action=get_live_streams |
-            jq -r --arg b "$base/live/$user/$pass" 'arrays[] | "Live \(.name) \($b)/\(.stream_id).ts"'
-        get -d action=get_vod_streams |
-            jq -r --arg b "$base/movie/$user/$pass" 'arrays[] | "Movie \(.name) \($b)/\(.stream_id).\(.container_extension)"'
-        get -d action=get_series | jq -r 'arrays[] | "Series \(.name) \(.series_id)"'
-    } | fzf --with-nth=..-2
-) || exit 0
+
+tmp=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/tv.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+get -d action=get_live_streams |
+    jq -r --arg b "$base/live/$user/$pass" 'arrays[] | "Live \(.name) \($b)/\(.stream_id).ts"' \
+    > "$tmp/live" &
+p1=$!
+get -d action=get_vod_streams |
+    jq -r --arg b "$base/movie/$user/$pass" 'arrays[] | "Movie \(.name) \($b)/\(.stream_id).\(.container_extension)"' \
+    > "$tmp/vod" &
+p2=$!
+get -d action=get_series |
+    jq -r 'arrays[] | "Series \(.name) \(.series_id)"' \
+    > "$tmp/series" &
+p3=$!
+wait "$p1" "$p2" "$p3"
+
+sel=$(cat "$tmp/live" "$tmp/vod" "$tmp/series" | fzf --with-nth=..-2) || exit 0
 case $sel in Series*)
     sel=$(
         get -d action=get_series_info -d "series_id=${sel##* }" |

@@ -4,11 +4,11 @@
 profile. Choose `battery-saver`, `normal` or `performance`; Escape cancels. Repeated
 presses open only one menu. The existing `Mod+Escape` power menu remains available.
 
-| Profile | Intel energy preference | Turbo |
-| --- | --- | --- |
-| battery-saver | `power` | Disabled |
-| normal | `balance_performance` | Enabled |
-| performance | `performance` | Enabled |
+| Profile | Intel energy preference | Turbo | HWP dynamic boost | Wi-Fi power save |
+| --- | --- | --- | --- | --- |
+| battery-saver | `power` | Disabled | Off | On |
+| normal | `balance_performance` | Enabled | On | Off |
+| performance | `performance` | Enabled | On | Off |
 
 All three use the adaptive `powersave` governor with active `intel_pstate`.
 The helper checks every CPU policy before writing, reads back the applied
@@ -55,6 +55,8 @@ The dotfiles install places these root-owned executable files:
   Artix runit stage-2 startup hook.
 - `/etc/elogind/system-sleep/power-profile`: restore the selection after
   elogind-managed suspend or hibernation.
+- `/etc/udev/rules.d/90-power-profile.rules`: switch to `normal` when AC power
+  is connected and `battery-saver` when unplugged.
 
 The installer preserves the existing `/etc/doas.conf`, adding only these rules:
 
@@ -83,8 +85,9 @@ doas -n /usr/local/sbin/power-profile performance
 Changes are serialized with `flock`. The last successfully applied profile is
 stored under root-owned `/run/power-profile`, surviving suspend and hibernation
 but resetting on a fresh boot. Resume defaults to Normal if no profile has yet
-been selected. Invalid saved state fails visibly. Connecting or disconnecting
-the charger does not change profiles.
+been selected. Invalid saved state fails visibly. Connecting AC power triggers
+`normal` and unplugging triggers `battery-saver` through udev; manual choices
+through `tofi-power-profile` stay active until the next AC state change.
 
 The existing hibernate command writes directly to `/sys/power/state`, so it
 restores the profile itself after return; this path does not invoke elogind.

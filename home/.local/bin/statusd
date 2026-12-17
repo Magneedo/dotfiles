@@ -190,7 +190,6 @@ if [ "${1-}" = watch ]; then
     dir=$2
     fifo=$dir/wake
     vol_file=$dir/vol
-    trap 'kill 0 2>/dev/null || :' EXIT HUP INT TERM
 
     (
         while :; do
@@ -261,7 +260,7 @@ exec 3<>"$fifo"
 
 setsid "$0" watch "$dir" &
 watcher=$!
-trap 'kill -- "-$watcher" 2>/dev/null || :; rm -rf "$dir"' EXIT
+trap 'kill -- "-$watcher" 2>/dev/null || kill "$watcher" 2>/dev/null || :; rm -rf "$dir"' EXIT
 # PIPE: the bar's reader went away.
 trap 'exit' HUP INT TERM PIPE
 

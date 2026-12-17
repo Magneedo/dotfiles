@@ -87,7 +87,7 @@ class Profiles(unittest.TestCase):
         for policy in self.policies:
             self.assertEqual((policy / 'scaling_governor').read_text(), 'powersave\n')
             self.assertEqual((policy / 'energy_performance_preference').read_text(), preference + '\n')
-        self.assertEqual(self.state.read_text(), profile + '\n')
+        self.assertEqual(self.state.read_text().split()[0], profile)
         self.assertEqual(self.run_script(HELPER, 'status', uid=1000).stdout.strip(), profile)
 
     def test_every_transition_and_limits(self):
@@ -147,12 +147,31 @@ class Profiles(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.run_script(hook, 'post', 'suspend')
         self.assert_profile('performance')
+        self.state.unlink()  # /run is empty on a fresh boot.
         self.run_script(REPO / 'etc/local.d/power-profile.start')
         self.assert_profile('normal')
         self.state.write_text('invalid\n')
         before = self.snapshot()
         self.run_script(HELPER, 'resume', success=False)
         self.assertEqual(self.snapshot(), before)
+
+    def test_power_events_and_resume(self):
+        supply = self.root / 'sys/class/power_supply/AC'
+        supply.mkdir(parents=True)
+        (supply / 'type').write_text('Mains\n')
+        online = supply / 'online'
+        online.write_text('0\n')
+        self.run_script(REPO / 'etc/local.d/power-profile.start')
+        self.assert_profile('battery-saver')
+        online.write_text('1\n')
+        self.run_script(HELPER, 'resume')
+        self.assert_profile('normal')
+        self.run_script(HELPER, 'performance')
+        self.run_script(HELPER, 'resume')
+        self.assert_profile('performance')
+        online.write_text('0\n')
+        self.run_script(REPO / 'etc/elogind/system-sleep/power-profile', 'post', 'suspend')
+        self.assert_profile('battery-saver')
 
     def test_concurrent_switches_save_the_applied_profile(self):
         processes = [subprocess.Popen(self.command(HELPER, mode),

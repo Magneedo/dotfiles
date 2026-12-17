@@ -56,12 +56,35 @@ mkdir -p "$state_dir"
 exec 9>"$state_dir/lock"
 flock -x 9
 
+# Prefer any connected mains adapter. Duplicate uevents and resume with
+# unchanged power must preserve a manual selection.
+ac=
+for supply in /sys/class/power_supply/*; do
+    [ -r "$supply/type" ] && [ -r "$supply/online" ] || continue
+    IFS= read -r type < "$supply/type" && [ "$type" = Mains ] || continue
+    IFS= read -r online < "$supply/online" || continue
+    case "$online" in
+        1) ac=1; break ;;
+        0) ac=0 ;;
+    esac
+done
+
 profile=$action
 if [ "$profile" = resume ]; then
     profile=normal
+    previous=
     if [ -f "$state_dir/profile" ]; then
-        IFS= read -r profile < "$state_dir/profile"
+        read -r profile previous < "$state_dir/profile"
+        case "$profile" in
+            normal|performance|battery-saver) ;;
+            *) fail "invalid saved profile: $profile" ;;
+        esac
     fi
+    case "$ac:$previous" in
+        1:0|1:) profile=normal ;;
+        0:1|0:) profile=battery-saver ;;
+    esac
+    ac=${ac:-$previous}
 fi
 
 case "$profile" in
@@ -106,5 +129,5 @@ fi
 get_profile
 [ "$current" = "$profile" ] || fail 'settings did not take effect'
 trap 'rm -f "$state_dir/profile.tmp"' 0
-printf '%s\n' "$profile" > "$state_dir/profile.tmp"
+printf '%s%s\n' "$profile" "${ac:+ $ac}" > "$state_dir/profile.tmp"
 mv -f "$state_dir/profile.tmp" "$state_dir/profile"

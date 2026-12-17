@@ -1,3 +1,2 @@
-# Switch power profiles automatically when AC power is connected or removed.
-SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_TYPE}=="Mains", ENV{POWER_SUPPLY_ONLINE}=="1", RUN+="/usr/local/sbin/power-profile normal"
-SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_TYPE}=="Mains", ENV{POWER_SUPPLY_ONLINE}=="0", RUN+="/usr/local/sbin/power-profile battery-saver"
+# Read the current supply after acquiring the profile lock.
+ACTION=="add|change", SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_TYPE}=="Mains", RUN+="/usr/local/sbin/power-profile resume"

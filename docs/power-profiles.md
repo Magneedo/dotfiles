@@ -14,14 +14,14 @@ All three use the adaptive `powersave` governor with active `intel_pstate`.
 The helper checks every CPU policy before writing, reads back the applied
 settings, and only then records a successfully selected profile. `status`
 reads the actual CPU settings and reports `custom` if they do not match a profile.
-No background service or additional runtime package is required; this uses
-the existing shell, util-linux `flock`, coreutils, doas and tofi.
+The helper uses the existing shell, util-linux `flock`, coreutils, doas and
+tofi. Wi-Fi power saving is best effort on devices supported by `iw`.
 
 Normal preserves the reference machine's CPU policy. Battery Saver trades peak
 performance for lower burst power. Performance favors speed and can increase
 heat and fan activity. Actual energy savings depend on the workload; no battery
 runtime or benchmark improvement is assumed. Existing frequency limits,
-brightness, device power settings and firmware thermal limits are retained.
+brightness and firmware thermal limits are retained.
 
 ## Installation
 
@@ -46,13 +46,13 @@ The selector lives in `~/.local/bin/tofi-power-profile`, alongside the other tof
 scripts, and is installed as your user. When moving from the earlier system-wide
 location, remove the old copy with `doas rm /usr/local/bin/tofi-power-profile`.
 
-The dotfiles install places these root-owned executable files:
+The dotfiles install places these root-owned files:
 
 - `/usr/local/sbin/power-profile`: profile controller and read-only status.
 - `/usr/local/bin/hibernate`: existing lock/hibernate helper with profile
   restoration after the kernel returns from hibernation.
-- `/etc/local.d/power-profile.start`: select Normal at boot through the existing
-  Artix runit stage-2 startup hook.
+- `/etc/local.d/power-profile.start`: select Battery Saver at boot on battery,
+  Normal on AC or when no mains adapter is detected.
 - `/etc/elogind/system-sleep/power-profile`: restore the selection after
   elogind-managed suspend or hibernation.
 - `/etc/udev/rules.d/90-power-profile.rules`: switch to `normal` when AC power
@@ -82,12 +82,11 @@ doas -n /usr/local/sbin/power-profile normal
 doas -n /usr/local/sbin/power-profile performance
 ```
 
-Changes are serialized with `flock`. The last successfully applied profile is
-stored under root-owned `/run/power-profile`, surviving suspend and hibernation
-but resetting on a fresh boot. Resume defaults to Normal if no profile has yet
-been selected. Invalid saved state fails visibly. Connecting AC power triggers
-`normal` and unplugging triggers `battery-saver` through udev; manual choices
-through `tofi-power-profile` stay active until the next AC state change.
+The helper uses `flock` to serialize changes and saves the profile and mains
+state together under root-owned `/run/power-profile`. A fresh boot clears
+this state. Connecting AC selects `normal` and unplugging selects
+`battery-saver`, including changes detected on resume. Repeated events on
+the same power source preserve manual choices.
 
 The existing hibernate command writes directly to `/sys/power/state`, so it
 restores the profile itself after return; this path does not invoke elogind.
@@ -103,9 +102,6 @@ unsupported controls, read-only controls, concurrent changes, menu cancellation
 and locking, boot/resume hooks, the direct hibernate sequence, and staged installs.
 They do not alter the host's CPU controls, policy or sleep state.
 
-The dwl `make check` suite verifies the configured `Mod+Shift+Escape` binding
-with a harmless replacement selector in its isolated compositor.
-
 After installation, check actual CPU settings across profile changes and resume.
 Compare battery discharge, responsiveness, temperature and compilation time at
 fixed brightness and workload before judging the profile tradeoffs.
@@ -113,7 +109,8 @@ fixed brightness and workload before judging the profile tradeoffs.
 ## Removal
 
 Select Normal first. Remove the two profile programs and the two startup/resume
-hooks listed above, remove the four profile rules from `/etc/doas.conf`, and
+hooks listed above, remove `90-power-profile.rules` and reload udev rules,
+remove the four profile rules from `/etc/doas.conf`, and
 remove the final profile-restoration line from the hibernate helper. Preserve
 later unrelated doas edits instead of blindly restoring the backup. Remove the
 profile binding from dwl and rebuild it. `/run/power-profile` is cleared at boot.

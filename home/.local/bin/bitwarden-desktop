@@ -1,0 +1,8 @@
+#!/bin/sh
+# Copy of /usr/bin/bitwarden-desktop plus libsqlite3 preload: the Arch package's
+# desktop_napi.node misses its sqlite link. Delete once the stock script starts.
+export ELECTRON_IS_DEV=0
+ulimit -c 0
+export LD_PRELOAD="/usr/lib/bitwarden/libprocess_isolation.so /usr/lib/libsqlite3.so.0"
+cd /usr/lib/bitwarden
+exec electron39 /usr/lib/bitwarden/app.asar "$@"

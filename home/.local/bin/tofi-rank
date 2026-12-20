@@ -1,0 +1,29 @@
+#!/bin/sh
+# Set tofi-run order: pick apps best first; Esc keeps the rest in current order.
+set -eu
+hist=${XDG_STATE_HOME:-$HOME/.local/state}/tofi-history
+snap=$(sort -rn "$hist")
+left=$(printf '%s\n' "$snap" | cut -d' ' -f2-)
+ranked=
+n=1
+while [ -n "$left" ]; do
+    pick=$(printf '%s\n' "$left" | tofi --history=false --prompt-text "rank $n:" \
+        --require-match=true --auto-accept-single=false) || break
+    [ -n "$pick" ] || break
+    ranked="$ranked$pick
+"
+    left=$(printf '%s\n' "$left" | grep -vxF -- "$pick" || true)
+    n=$((n + 1))
+done
+[ -n "$ranked" ] || exit 0
+# Reuse the old counts in the new order, kept strictly decreasing.
+tmp=$(mktemp "$hist.XXXXXX")
+{ printf '%s\n' "$snap" | cut -d' ' -f1; echo; printf '%s%s\n' "$ranked" "$left" | grep .; } |
+    awk 'NF == 0 { s = 1; next } !s { c[++n] = $1; next } { a[++m] = $0 }
+        END { for (i = m - 1; i > 0; i--) if (c[i] <= c[i + 1]) c[i] = c[i + 1] + 1
+              for (i = 1; i <= m; i++) print c[i], a[i] }' > "$tmp"
+if [ "$(sort -rn "$hist")" != "$snap" ]; then
+    echo 'tofi-rank: history changed while ranking; run it again' >&2
+    rm -f "$tmp"; exit 1
+fi
+mv "$tmp" "$hist"

@@ -39,6 +39,7 @@ renames them for another user.
 | `tofi-power`, `tofi-power-profile`, `tofi-net`, `tofi-audio`, `tofi-emoji` | Menus: power, power profile, network, audio output, emoji and symbols |
 | `screenshots`, `bluefilter`, `wallpaper`, `fetch` | Region screenshot to file and clipboard, blue light filter, wallpaper, system summary |
 | `tv` | Pick a channel, movie or episode in fzf and play it in mpv |
+| `windows`, `windows-rdp-ready` | Start the Windows VM in QEMU and open it over RDP once the guest answers |
 | `dotfiles-drift` | List live files that differ from their copy here |
 | `brenbots`, `agentdesk`, `agent-notify`, `mcp-lazy`, `mailbox`, `no-ai-attribution` | Tools for the coding agents: their tmux popup, a headless desktop for them, notifications, on-demand MCP servers, mail over SSH, and a commit hook |
 

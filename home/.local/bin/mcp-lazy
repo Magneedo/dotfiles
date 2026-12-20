@@ -212,6 +212,9 @@ for line in sys.stdin:
             else:
                 waiting = i
                 child = Server()
+        elif init is None:  # a newer client's probe, e.g. server/discover
+            if i is not None:
+                send({'id': i, 'error': {'code': -32601, 'message': 'Method not found'}})
         elif method == 'notifications/initialized':
             pass  # each server gets its own
         elif method is None:  # the client's reply to a server's request

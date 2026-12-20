@@ -1,0 +1,10 @@
+# OBS RestoreToken is a local xdg-desktop-portal screencast grant, useless off this machine.
+[extend]
+useDefault = true
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^home/\.config/obs-studio/basic/scenes/[^/]+\.json$''']
+regexTarget = "line"
+regexes = ['''^\s*"RestoreToken":''']

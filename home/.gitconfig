@@ -4,3 +4,11 @@
 [hook "no-ai-attribution"]
 	event = commit-msg
 	command = ~/.local/bin/no-ai-attribution
+[hook "gitleaks"]
+	event = pre-commit
+	event = pre-merge-commit
+	command = gitleaks git --pre-commit --staged --redact --no-banner --log-level=warn -v
+[hook "no-agent-files"]
+	event = pre-commit
+	event = pre-merge-commit
+	command = ~/.local/bin/no-agent-files

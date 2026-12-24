@@ -1,15 +1,9 @@
 #!/bin/sh
-set -eu
-
-action=$(
-    printf '%s\n' lock hibernate reboot poweroff |
-        flock -n -E 0 -o "${XDG_RUNTIME_DIR:?}/tofi-power.lock" \
-            tofi --history=false --prompt-text "power: " \
-                --require-match=true --auto-accept-single=false
+action=$(tofi --prompt-text "power: " <<END
+lock
+hibernate
+reboot
+poweroff
+END
 )
-
-case "$action" in
-    lock|hibernate|reboot|poweroff) exec "/usr/local/bin/$action" ;;
-    '') exit 0 ;;
-    *) exit 1 ;;
-esac
+[ -z "$action" ] || exec "/usr/local/bin/$action"

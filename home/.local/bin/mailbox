@@ -10,28 +10,25 @@
 #                                      sends it and saves a copy in Sent
 #   mailbox ARGS...                    any other doveadm command, e.g.
 #                                      mailbox move Trash mailbox INBOX uid 123
-import email
-import email.headerregistry
-import email.message
-import email.policy
-import email.utils
-import html.parser
-import re
+import os
 import shlex
 import subprocess
 import sys
 
 HOST = "brendynmarroquin.xyz"
 FROM = "bren <bren@brendynmarroquin.xyz>"
-# Dovecot 2.4 (the VPS moved from 2.3 with Debian 13 on 2026-11-15) no longer runs
-# mail commands as $USER: without -u they fail with "One of -u, -F, -A or
-# --no-userdb-lookup must be provided".
 USER = "bren"
+SSH = ["ssh", "-oBatchMode=yes", HOST]
+# Calls within a minute of each other share a connection, unless its socket
+# can't be made: Codex's sandbox has the folder read-only.
+rt = os.environ.get("XDG_RUNTIME_DIR", "")
+if rt and os.access(rt, os.W_OK):
+    SSH[1:1] = ["-oControlMaster=auto", "-oControlPersist=60", f"-oControlPath={rt}/mailbox-%C",
+                "-oServerAliveInterval=3", "-oServerAliveCountMax=2"]
 
 
 def ssh(command, data=b""):
-    r = subprocess.run(["ssh", "-o", "BatchMode=yes", HOST, command],
-                       input=data, capture_output=True)
+    r = subprocess.run([*SSH, command], input=data, capture_output=True)
     # doveadm run as a user can't reach Dovecot's stats socket; harmless.
     for line in r.stderr.decode(errors="replace").splitlines():
         if "stats-writer" not in line:
@@ -42,33 +39,44 @@ def ssh(command, data=b""):
 
 
 def doveadm(*args):
-    # -u is a command option, not a global one, so it can't lead. doveadm also
-    # takes it after the arguments (multiword commands, search queries), but not
-    # after "--", which protects option-looking query values: insert it before that.
-    args = list(args)
+    # Dovecot wants -u after the command's own words, but before a "--", which
+    # protects query values that look like options.
     i = args.index("--") if "--" in args else len(args)
-    return ssh("doveadm " + shlex.join(args[:i] + ["-u", USER] + args[i:]))
+    return ssh("doveadm " + shlex.join([*args[:i], "-u", USER, *args[i:]]))
 
 
-def fetch(uid, box):
-    raw = doveadm("fetch", "text", "mailbox", box, "uid", uid)
-    if not raw:
-        sys.exit(f"mailbox: no uid {uid} in {box}")
-    # doveadm prints "text:" before the message.
-    return email.message_from_bytes(raw.partition(b"\n")[2],
-                                    policy=email.policy.default)
+sys.stdout.reconfigure(errors="replace")  # undecodable mail text
+cmd, *args = sys.argv[1:] or ["list"]
+if cmd == "list":
+    box, *query = args or ["INBOX"]
+    args = ["tab", "fetch", "uid date.received flags hdr.from.utf8 hdr.subject.utf8",
+            "mailbox", box, *(query or ["savedsince", "3d"])]
+    cmd = "-f"
+if cmd not in ("read", "reply", "send"):
+    sys.stdout.buffer.write(doveadm(cmd, *args))
+    sys.exit()
+
+import email.headerregistry
+import email.message
+import email.policy
+import email.utils
+import html.parser
+import re
+
+POLICY = email.policy.default
+# Headers decoded as plain text: address parsing raises on crafted headers.
+TEXT = POLICY.clone(
+    header_factory=email.headerregistry.HeaderRegistry(use_default_map=False))
 
 
 class HTMLText(html.parser.HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.out, self.hidden = [], 0
+    out, hidden = "", 0
 
     def handle_starttag(self, tag, attrs):
         if tag in ("head", "script", "style"):
             self.hidden += 1
         elif tag in ("br", "p", "div", "tr", "li", "h1", "h2", "h3"):
-            self.out.append("\n")
+            self.out += "\n"
 
     def handle_endtag(self, tag):
         if tag in ("head", "script", "style"):
@@ -76,7 +84,7 @@ class HTMLText(html.parser.HTMLParser):
 
     def handle_data(self, data):
         if not self.hidden:
-            self.out.append(data)
+            self.out += data
 
 
 def text(m):
@@ -90,15 +98,10 @@ def text(m):
     if part.get_content_type() == "text/html":
         p = HTMLText()
         p.feed(body)
-        body = "\n".join(" ".join(l.split()) for l in "".join(p.out).splitlines())
+        body = "\n".join(" ".join(l.split()) for l in p.out.splitlines())
     # Marketing mail pads its preview with invisible characters.
-    body = re.sub("[͏​-‍⁠﻿\xad]", "", body)
+    body = re.sub("[\u034f\u200b-\u200d\u2060\ufeff\xad]", "", body)
     return re.sub(r"\n\s*\n\s*\n", "\n\n", body).strip()
-
-
-# Headers decoded as plain text: address parsing raises on crafted headers.
-TEXT = email.policy.default.clone(
-    header_factory=email.headerregistry.HeaderRegistry(use_default_map=False))
 
 
 def header(m, name):
@@ -107,21 +110,27 @@ def header(m, name):
     return " ".join(str(TEXT.header_fetch_parse(name, v)).split())
 
 
-def read(uid, box="INBOX"):
-    m = fetch(uid, box)
+def fetch(uid, box="INBOX"):
+    raw = doveadm("fetch", "text", "mailbox", box, "uid", uid)
+    if not raw:
+        sys.exit(f"mailbox: no uid {uid} in {box}")
+    # doveadm prints "text:" before the message.
+    return email.message_from_bytes(raw.partition(b"\n")[2], policy=POLICY)
+
+
+if cmd == "read":
+    m = fetch(*args)
     for h in ("From", "To", "Cc", "Reply-To", "Date", "Subject"):
-        if header(m, h):
-            print(f"{h}: {header(m, h)}")
-    files = [p.get_filename() for p in m.walk() if p.get_filename()]
-    if files:
+        if v := header(m, h):
+            print(f"{h}: {v}")
+    if files := [p.get_filename() for p in m.walk() if p.get_filename()]:
         print("Attachments:", ", ".join(files))
     print()
     print(text(m))
 
-
-def reply(uid, box="INBOX"):
-    m = fetch(uid, box)
-    subject = header(m, "Subject")
+elif cmd == "reply":
+    m = fetch(*args)
+    subject, id = header(m, "Subject"), header(m, "Message-ID")
     if not subject.lower().startswith("re:"):
         subject = "Re: " + subject
     try:  # parsed, so a name like "x Bcc: y@z" comes out quoted
@@ -130,18 +139,17 @@ def reply(uid, box="INBOX"):
         sys.exit("mailbox: can't parse the sender's address; write the draft by hand")
     print("To:", ", ".join(map(str, to)))
     print("Subject:", subject)
-    if header(m, "Message-ID"):
-        print("In-Reply-To:", header(m, "Message-ID"))
-        print("References:", (header(m, "References") + " " + header(m, "Message-ID")).strip())
+    if id:
+        print("In-Reply-To:", id)
+        print("References:", (header(m, "References") + " " + id).strip())
     print()
     print(sys.stdin.read().rstrip())
     print()
     print(f"On {header(m, 'Date')}, {header(m, 'From')} wrote:")
     print("\n".join(("> " + l).rstrip() for l in text(m).splitlines()))
 
-
-def send():
-    draft = email.message_from_string(sys.stdin.read(), policy=email.policy.default)
+else:
+    draft = email.message_from_string(sys.stdin.read(), policy=POLICY)
     if not any(draft[h] for h in ("To", "Cc", "Bcc")):
         sys.exit("mailbox: the draft has no To, Cc or Bcc")
     m = email.message.EmailMessage()
@@ -161,20 +169,3 @@ def send():
             + shlex.quote(m["Message-ID"]), data)
     except SystemExit:
         sys.exit("mailbox: sent, but saving the copy in Sent failed; don't send it again")
-
-
-sys.stdout.reconfigure(errors="replace")  # undecodable mail text
-cmd, *args = sys.argv[1:] or ["list"]
-if cmd == "list":
-    box, *query = args or ["INBOX"]
-    sys.stdout.buffer.write(doveadm(
-        "-f", "tab", "fetch", "uid date.received flags hdr.from.utf8 hdr.subject.utf8",
-        "mailbox", box, *(query or ["savedsince", "3d"])))
-elif cmd == "read":
-    read(*args)
-elif cmd == "reply":
-    reply(*args)
-elif cmd == "send":
-    send()
-else:
-    sys.stdout.buffer.write(doveadm(cmd, *args))

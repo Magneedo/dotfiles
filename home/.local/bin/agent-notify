@@ -1,111 +1,98 @@
 #!/bin/sh
-set -eu
+# Claude and Codex hook, with the agent's name as $1, for PermissionRequest
+# (Claude's comes with a dialog, Codex's before automatic review), PreToolUse
+# of Codex's question tools, and Stop. Shows "Agent: reason" and logs it with a
+# summary for bar-panel history. An agent may end a reply with "Notify: summary"
+# or "Notify: high|medium|approval|review | summary"; review means that the
+# other builder is still reviewing. A question starting "Approval:" is one.
+# Agents read a hook's output, so it has none.
 
-# Claude and Codex hook with the agent's name as $1: PermissionRequest
-# (Claude's fires when a dialog is shown, but Codex's fires before automatic
-# review), PreToolUse for Codex's question tools, and Stop. Shows
-# "Agent: reason" and logs it, with a summary, to the Vault's notification
-# history (bar-panel history shows it). An agent may end a reply with
-# "Notify: summary" or "Notify: high|medium|approval|review | summary" to set
-# the summary and a label; a question starting "Approval:" is one. "review"
-# means the other builder is still reviewing the work.
-# Apps that bundle libraries (T3 Code) export a library path that breaks
-# notify-send.
+# T3 Code exports a library path that breaks notify-send.
 unset LD_LIBRARY_PATH
-jq -r --arg agent "$1" '
-    def oneline: .[:1000] | gsub("[\\s\\x1f]+"; " ") | .[:160];
-    ((.cwd // "") | split("/") | last // "" | oneline | gsub("[()]"; "")) as $dir |
-    def question:
-        [.tool_input.questions[]? | .title // .question // "" |
-         select(test("\\S"))] as $q |
-        if ($q | length) == 0 then empty
-        elif any($q[]; test("^\\s*Approval:"; "i")) then
-            ["", "critical", "Needs approval", $dir, ($q | join(" ") | oneline)]
-        else ["", "normal", "Has a question", $dir, ($q | join(" ") | oneline)] end;
-    if .hook_event_name == "PermissionRequest" then
-        if .tool_name == "AskUserQuestion" then question
-        else
-            (.tool_input.command // .tool_input.description //
-                .tool_input.file_path // "" | tostring | oneline) as $x |
-            ["", "critical", "Needs approval", $dir,
-             (.tool_name + if $x != "" then ": " + $x else "" end)]
-        end
-    elif .hook_event_name == "PreToolUse" then
-        if (.tool_name | test("^request_user_input(_async)?$")) then question
-        else empty end
-    elif .hook_event_name != "Stop" then
-        empty
-    else
-        (.last_assistant_message // "" | split("\n") |
-         map(select(test("\\S")))) as $lines |
-        ($lines | last // "" | capture("^\\s*Notify:\\s*" +
-            "((?<l>high|medium|low|approval|review)\\s*\\|)?" +
-            "\\s*(?<t>.*)"; "i")
-         // {l: null, t: ""}) as $n |
-        ($n.l // "" | ascii_downcase) as $l |
-        (if $l == "approval" then ["", "critical", "Needs approval"]
-         elif $l == "high" then ["High", "critical", "Needs you"]
-         elif $l == "medium" then ["Medium", "normal", "Has a question"]
-         elif $l == "review" then ["", "low", "In review by " +
-             if $agent == "Codex" then "Claude" else "Codex" end]
-         elif $l == "" and ($lines | last // "" | test("\\?\\s*$"))
-         then ["", "normal", "Has a question"]
-         else ["", "low", "Finished"] end) +
-        [$dir,
-         (if $n.t != "" then $n.t else $lines[0] // "" end | oneline)]
-    end | map(tostring) | join("\u001f")' |
-{
-    IFS=$(printf '\037') read -r level urgency reason dir detail || exit 0
-    title="$1: $reason"
-    [ -z "$level" ] || title="[$level] $title"
-    # Agents read hook stdout, so keep it empty.
-    # No pop-up while the agent's own front end shows it: the brenbots popup
-    # with this agent's window, or T3 Code for agents it started. A hidden
-    # brenbots agent still notifies while T3 Code is on screen.
-    # Missing compositor state keeps notifications enabled.
-    display=${WAYLAND_DISPLAY-}
-    visible=$(cat "${XDG_RUNTIME_DIR:-/tmp}/dwl-visible-${display##*/}" 2>/dev/null) || visible=
-    # Claude's daemon drops TMUX and TMUX_PANE from background jobs, so take
-    # them from the nearest ancestor that has them. A brenbots pane wins over
-    # a T3 Code thread ID, which a brenbots started from T3 would inherit.
-    p=$PPID
-    while [ -z "${TMUX_PANE-}" ] && [ "$p" -gt 1 ] 2>/dev/null; do
-        e=/proc/$p/environ
-        TMUX=$(sed -zn 's/^TMUX=//p' "$e" 2>/dev/null | tr -d '\0')
-        TMUX_PANE=$(sed -zn 's/^TMUX_PANE=//p' "$e" 2>/dev/null | tr -d '\0')
-        p=$(sed -n 's/^PPid:\s*//p' "/proc/$p/status" 2>/dev/null) || p=
-    done
-    export TMUX TMUX_PANE
-    if [ -n "${TMUX_PANE-}" ]; then
-        # A running tmux server alone does not mean its popup is visible, and
-        # Alt+Tab can hide this agent inside an otherwise visible popup. Pane
-        # IDs are per server, so an unknown server (no TMUX) notifies.
-        case " $visible " in
-        *" brenbots "*)
-            [ -n "${TMUX-}" ] &&
-                tmux list-clients -t brenbots -F '#{pane_id}' 2>/dev/null |
-                grep -Fxq -- "$TMUX_PANE" || visible=
-            ;;
-        *) visible= ;;
-        esac
-    elif [ -n "${T3CODE_THREAD_ID-}" ]; then
-        case " $visible " in
-        *" com.t3tools.T3Code "*) ;;
-        *) visible= ;;
-        esac
-    else
-        visible=
-    fi
-    # Pop-ups only show on this screen, so none while the phone is connected:
-    # Termius attaches brenbots' phone session, and the T3 Code app keeps a
-    # request open through T3 Connect's cloudflared tunnel (T3's own checks
-    # through it take under a second).
-    phone=$(tmux -L brenbots list-clients -t phone 2>/dev/null) || phone=
-    metrics=$(ss -Htlnp | awk '/"cloudflared"/ { print $4; exit }')
-    [ -z "$metrics" ] || phone=$phone$(curl -sm 2 "http://$metrics/metrics" |
-        awk '/^cloudflared_tunnel_concurrent_requests_per_tunnel / && $2 > 0')
-    [ -n "$visible$phone" ] ||
-        notify-send -a agent -u "$urgency" "$title" >/dev/null 2>&1 || :
-    printf -- '- %s **%s** (%s) %s\n' "$(date +'%F %-I:%M %p')" "$title" "$dir" \
-        "$detail" >>"$HOME/Vault/Agents/Notifications.md"
+run=${XDG_RUNTIME_DIR:-/tmp}
+
+# Is the agent's own window on screen: brenbots with its pane, or T3 Code for
+# agents that it started? A hidden brenbots agent is not, even in T3 Code.
+shown() {
+	read -r visible <"$run/dwl-visible-${WAYLAND_DISPLAY##*/}" || return
+	case " $visible " in *" brenbots "* | *" com.t3tools.T3Code "*) ;; *) return 1 ;; esac
+	# Claude's daemon drops TMUX and TMUX_PANE from background jobs: take the
+	# nearest ancestor's. The shell drops the NULs between them.
+	p=$PPID envs=
+	while [ -z "$TMUX_PANE" ] && [ "${p:-0}" -gt 1 ]; do
+		envs="$envs /proc/$p/environ"
+		read -r stat </proc/$p/stat || break
+		set -- ${stat##*) }
+		p=$2
+	done
+	if [ "$envs" ]; then
+		found=$(grep -zhsE '^TMUX(_PANE)?=' $envs)
+		case $found in
+		*TMUX_PANE=*)
+			TMUX_PANE=${found#*TMUX_PANE=} TMUX_PANE=${TMUX_PANE%%TMUX*}
+			TMUX=${found#*TMUX=} TMUX=${TMUX%%TMUX*}
+			export TMUX
+			;;
+		esac
+	fi
+	# Pane IDs are per server, so without TMUX it could be another pane.
+	case "${TMUX_PANE:+pane}${T3CODE_THREAD_ID:+ T3} $visible " in
+	pane*" brenbots "*) [ "$TMUX" ] && tmux list-clients -t brenbots -F '#{pane_id}' | grep -Fxq -- "$TMUX_PANE" ;;
+	" T3"*" com.t3tools.T3Code "*) ;;
+	*) return 1 ;;
+	esac
 }
+
+# Is the phone connected, by SSH to brenbots' phone session or by the T3 Code
+# app? The app keeps a request open through T3 Connect's tunnel, cloudflared,
+# which counts them on a random port.
+phone() {
+	[ -z "$(tmux -L brenbots list-clients -t phone)" ] || return 0
+	query() { curl -sm 2 "http://$1/metrics" | sed -n 's/^cloudflared_tunnel_concurrent_requests_per_tunnel //p'; }
+	at= n=
+	read -r at <"$run/cloudflared" && [ -n "$at" ] && n=$(query "$at")
+	if [ -z "$n" ]; then
+		at=$(ss -Htlnp | awk '/"cloudflared"/ { print $4; exit }')
+		[ -n "$at" ] || return 1
+		echo "$at" >"$run/cloudflared" || :
+		n=$(query "$at")
+	fi
+	[ "${n:-0}" -gt 0 ]
+}
+
+jq -r --arg agent "$1" '
+	def oneline: .[:1000] | gsub("\\s+"; " ") | .[:160];
+	def card($level; $urgency; $reason; $detail):
+		"\($level)\($agent): \($reason)" as $title |
+		(.cwd // "" | split("/") | last // "" | oneline | gsub("[()]"; "")) as $dir |
+		"\($urgency)\t\($title)\t- \(now | strflocaltime("%F %-I:%M %p")) **\($title)** (\($dir)) \($detail)";
+	def question:
+		[.tool_input.questions[]? | .title // .question // "" | select(test("\\S"))] as $q |
+		if $q == [] then empty
+		elif any($q[]; test("^\\s*Approval:"; "i")) then card(""; "critical"; "Needs approval"; $q | join(" ") | oneline)
+		else card(""; "normal"; "Has a question"; $q | join(" ") | oneline) end;
+	if .hook_event_name == "PermissionRequest" then
+		if .tool_name == "AskUserQuestion" then question
+		else
+			(.tool_input | .command // .description // .file_path // "" | tostring | oneline) as $x |
+			card(""; "critical"; "Needs approval"; .tool_name + if $x == "" then "" else ": " + $x end)
+		end
+	elif .hook_event_name == "PreToolUse" then
+		if .tool_name | test("^request_user_input(_async)?$") then question else empty end
+	elif .hook_event_name == "Stop" then
+		(.last_assistant_message // "" | split("\n") | map(select(test("\\S")))) as $lines |
+		($lines | last // "") as $last |
+		($last | capture("^\\s*Notify:\\s*((?<l>high|medium|low|approval|review)\\s*\\|)?\\s*(?<t>.*)"; "i") // {}) as $n |
+		(if ($n.t // "") != "" then $n.t else $lines[0] // "" end | oneline) as $detail |
+		($n.l // "" | ascii_downcase) as $l |
+		if $l == "approval" then card(""; "critical"; "Needs approval"; $detail)
+		elif $l == "high" then card("[High] "; "critical"; "Needs you"; $detail)
+		elif $l == "medium" then card("[Medium] "; "normal"; "Has a question"; $detail)
+		elif $l == "review" then card(""; "low"; "In review by " + if $agent == "Codex" then "Claude" else "Codex" end; $detail)
+		elif $l == "" and ($last | test("\\?\\s*$")) then card(""; "normal"; "Has a question"; $detail)
+		else card(""; "low"; "Finished"; $detail) end
+	else empty end' | {
+	IFS='	' read -r urgency title line || exit 0
+	printf '%s\n' "$line" >>~/Vault/Agents/Notifications.md
+	shown || phone || notify-send -a agent -u "$urgency" "$title" || :
+} >/dev/null 2>&1

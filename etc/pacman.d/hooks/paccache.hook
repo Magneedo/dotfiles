@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Trimming the package cache...
+When = PostTransaction
+Exec = /bin/sh -c 'paccache -rqk2 && paccache -rquk0'

@@ -1,85 +1,55 @@
 #!/bin/sh
+# net home|hotspot|school|eth: switch to one of the Wi-Fi networks or the cable.
 set -eu
 
-PROFILE="${1:-}"
-
-case "$PROFILE" in
-  home|hotspot|school|eth) ;;
-  *) echo "Usage: net [home|hotspot|school|eth]"; exit 1 ;;
+case ${1-} in
+home | hotspot | school | eth) ;;
+*) echo "Usage: net [home|hotspot|school|eth]"; exit 1 ;;
 esac
+[ "$(id -u)" -eq 0 ] || exec doas /usr/local/sbin/net "$1"
 
-[ "$(id -u)" -eq 0 ] || exec doas /usr/local/sbin/net "$PROFILE"
-
-WIFI_IFACE="${WIFI_IFACE:-wlan0}"
-ETH_IFACE="${ETH_IFACE:-eth0}"
-
+wifi=${WIFI_IFACE:-wlan0}
+eth=${ETH_IFACE:-eth0}
 # These names are also written into the runit service's shell configuration.
-case "$WIFI_IFACE$ETH_IFACE" in
-  *[!a-zA-Z0-9_.:-]*) echo "Invalid network interface name" >&2; exit 2 ;;
+case $wifi$eth in
+*[!a-zA-Z0-9_.:-]*) echo "Invalid network interface name" >&2; exit 2 ;;
 esac
 
-reset_dhcpcd() {
-  dhcpcd -x 2>/dev/null || true
-  sleep 1
-
-  if pgrep -x dhcpcd >/dev/null 2>&1; then
-    pkill -9 dhcpcd 2>/dev/null || true
-    sleep 1
-  fi
-
-  sv start dhcpcd 2>/dev/null || true
+carrier() { [ "$(cat "/sys/class/net/$eth/carrier" 2>/dev/null)" = 1 ]; }
+lease() { ip -4 addr show "$eth" | grep -q 'inet '; }
+# Give a check this many seconds to come true.
+await() {
+	for _ in $(seq "$1"); do
+		if "$2"; then return; fi
+		sleep 1
+	done
+	"$2"
 }
 
-if [ "$PROFILE" = "eth" ]; then
-  ip link set "$ETH_IFACE" up
-
-  i=0
-  while [ "$i" -lt 8 ]; do
-    [ "$(cat "/sys/class/net/$ETH_IFACE/carrier" 2>/dev/null || echo 0)" = "1" ] && break
-    sleep 1
-    i=$((i + 1))
-  done
-
-  if [ "$(cat "/sys/class/net/$ETH_IFACE/carrier" 2>/dev/null || echo 0)" != "1" ]; then
-    echo "No cable/carrier on $ETH_IFACE"
-    exit 1
-  fi
-
-  reset_dhcpcd
-
-  i=0
-  while [ "$i" -lt 20 ]; do
-    ip -4 addr show "$ETH_IFACE" | grep -q 'inet ' && break
-    sleep 1
-    i=$((i + 1))
-  done
-
-  if ! ip -4 addr show "$ETH_IFACE" | grep -q 'inet '; then
-    echo "No IPv4 lease on $ETH_IFACE"
-    exit 1
-  fi
-
-  echo "Ethernet -> $ETH_IFACE"
-  exit 0
+if [ "$1" = eth ]; then
+	ip link set "$eth" up
+	await 8 carrier || { echo "No cable/carrier on $eth"; exit 1; }
+	dhcpcd -x 2>/dev/null || true
+	sleep 1
+	if pgrep -x dhcpcd >/dev/null 2>&1; then
+		pkill -9 dhcpcd 2>/dev/null || true
+		sleep 1
+	fi
+	sv start dhcpcd 2>/dev/null || true
+	await 20 lease || { echo "No IPv4 lease on $eth"; exit 1; }
+	echo "Ethernet -> $eth"
+	exit
 fi
 
-CONF="/etc/wpa_supplicant/${PROFILE}.conf"
-[ -f "$CONF" ] || { echo "Missing $CONF"; exit 1; }
-
-# Switch away from Ethernet
-dhcpcd -k "$ETH_IFACE" 2>/dev/null || true
-ip addr flush dev "$ETH_IFACE" 2>/dev/null || true
-ip link set "$ETH_IFACE" down 2>/dev/null || true
-
-# Original Wi-Fi behavior
-ip link set "$WIFI_IFACE" up
-
-printf "CONF_FILE=%s\nWPA_INTERFACE=%s\nOPTS=-s\n" "$CONF" "$WIFI_IFACE" > /etc/runit/sv/wpa_supplicant/conf
-
-dhcpcd -k "$WIFI_IFACE" || true
+conf=/etc/wpa_supplicant/$1.conf
+[ -f "$conf" ] || { echo "Missing $conf"; exit 1; }
+dhcpcd -k "$eth" 2>/dev/null || true
+ip addr flush dev "$eth" 2>/dev/null || true
+ip link set "$eth" down 2>/dev/null || true
+ip link set "$wifi" up
+printf 'CONF_FILE=%s\nWPA_INTERFACE=%s\nOPTS=-s\n' "$conf" "$wifi" >/etc/runit/sv/wpa_supplicant/conf
+dhcpcd -k "$wifi" || true
 sv restart wpa_supplicant
 sleep 2
-dhcpcd -n "$WIFI_IFACE"
-
-echo "Wi-Fi -> $PROFILE"
-exit 0
+dhcpcd -n "$wifi"
+echo "Wi-Fi -> $1"

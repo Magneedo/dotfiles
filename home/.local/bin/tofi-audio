@@ -1,58 +1,56 @@
 #!/bin/sh
-set -eu
+# Bar's vol right-click: pick the output. "speakers/aux" takes the wired sink
+# WirePlumber would pick (the dock if docked, else the laptop, which switches
+# to its jack by itself); the rest are paired Bluetooth headphones.
 
-# Bar's vol right-click: pick the output. "speakers/aux" takes the wired
-# sink WirePlumber would pick (the dock if docked, else the laptop, which
-# switches to its jack by itself); the rest are paired Bluetooth headphones.
-sink_id() {
-    pw-dump | jq -r --arg re "$1" '[.[] | select(.type == "PipeWire:Interface:Node")
-        | .info.props | select(."media.class" == "Audio/Sink" and (."node.name" | test($re)))]
-        | max_by(."priority.session" // 0) | ."object.id" // empty'
-}
+# The current output, then "MAC name" of each paired device that plays audio.
+devices=$({
+	pactl get-default-sink || echo
+	dbus-send --system --print-reply --dest=org.bluez / org.freedesktop.DBus.ObjectManager.GetManagedObjects
+} 2>/dev/null | awk -F '"' '
+	function device() {
+		if (paired && audio) {
+			list = list "\n" mac " " name
+			gsub(/:/, "_", mac)
+			if (index(sink, "bluez_output." mac))
+				current = name
+		}
+		paired = audio = 0
+	}
+	NR == 1 { sink = $0; current = sink == "" ? "none" : "speakers/aux" }
+	/object path/ { device() }
+	/string "Address"$/ { getline; mac = $2 }
+	/string "Alias"$/ { getline; name = $2 }
+	/string "Paired"$/ { getline; paired = /true/ }
+	/"0000110b-/ { audio = 1 }
+	END { device(); print current list }')
+current=$(echo "$devices" | head -n 1)
+name=$(echo "$devices" | sed '1s/.*/speakers\/aux/; 1!s/[^ ]* //' | tofi --prompt-text "output: $current ")
 
-devices=$(bluetoothctl devices Paired | while read -r _ mac name; do
-    if bluetoothctl info "$mac" | grep -q 'UUID: Audio Sink'; then
-        printf '%s %s\n' "$mac" "$name"
-    fi
-done)
-
-# The current output, named as in the menu.
-info=$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null) || info=""
-case $info in
-'') current=none ;;
-*'node.name = "bluez_'*) current=$(printf '%s\n' "$info" | sed -n 's/^.*node\.description = "\(.*\)"$/\1/p') ;;
-*) current=speakers/aux ;;
-esac
-selection=$(
-    { echo speakers/aux; [ -z "$devices" ] || printf '%s\n' "$devices" | cut -d' ' -f2-; } |
-        flock -n -E 0 -o "${XDG_RUNTIME_DIR:?}/tofi-audio.lock" \
-            tofi --history=false --prompt-text "output: $current " \
-                --require-match=true --auto-accept-single=false
-)
-
-case "$selection" in
-'') exit 0 ;;
-speakers/aux) id=$(sink_id '^(?!bluez_)') ;;
+case $name in
+'') exit ;;
+speakers/aux)
+	sink=$(pactl -f json list sinks | jq -r 'map(select(.name | startswith("bluez_") | not)) |
+		max_by(.properties."priority.session" // 0 | tonumber).name // empty')
+	;;
 *)
-    mac=$(printf '%s\n' "$devices" | n=$selection awk 'substr($0, 19) == ENVIRON["n"] { print $1; exit }')
-    [ -n "$mac" ] || exit 1
-    bluetoothctl power on >/dev/null
-    bluetoothctl connect "$mac" >/dev/null || {
-        notify-send -a audio "Couldn't connect $selection"
-        exit 1
-    }
-    # The sink shows up a moment after the connection.
-    re="^bluez_output\\.$(printf '%s' "$mac" | tr : _)\\."
-    i=0
-    while id=$(sink_id "$re") && [ -z "$id" ] && [ "$i" -lt 20 ]; do
-        sleep 0.5
-        i=$((i + 1))
-    done
-    ;;
+	mac=$(echo "$devices" | n=$name awk 'NR > 1 && substr($0, 19) == ENVIRON["n"] { print $1; exit }')
+	bluetoothctl power on >/dev/null
+	bluetoothctl connect "$mac" >/dev/null || {
+		notify-send -a audio "Couldn't connect $name"
+		exit 1
+	}
+	# The sink shows up a moment after the connection.
+	re="bluez_output\.$(echo "$mac" | tr : _)\.[^	]*"
+	for i in $(seq 50); do
+		sink=$(pactl list short sinks | grep -o "$re") && break
+		sleep .2
+	done
+	;;
 esac
 
-[ -n "$id" ] || {
-    notify-send -a audio "No audio output for $selection"
-    exit 1
+[ "$sink" ] || {
+	notify-send -a audio "No audio output for $name"
+	exit 1
 }
-exec wpctl set-default "$id"
+exec pactl set-default-sink "$sink"

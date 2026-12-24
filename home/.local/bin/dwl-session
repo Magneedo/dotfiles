@@ -1,26 +1,7 @@
 #!/bin/sh
-set -eu
-
-export XDG_CURRENT_DESKTOP=dwl
-export XDG_SESSION_DESKTOP=dwl
-export XDG_SESSION_TYPE=wayland
-
-export CLAUDE_CONFIG_DIR="$HOME/Vault/Agents/.claude"
-export CODEX_HOME="$HOME/Vault/Agents/.codex"
-export GEMINI_HOME="$HOME/Vault/Agents/.gemini"
+# Start the desktop. .bashrc runs this at the tty1 login.
+export XDG_CURRENT_DESKTOP=dwl XDG_SESSION_DESKTOP=dwl XDG_SESSION_TYPE=wayland
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export CLAUDE_CONFIG_DIR=~/Vault/Agents/.claude CODEX_HOME=~/Vault/Agents/.codex GEMINI_HOME=~/Vault/Agents/.gemini
 export T3CODE_TELEMETRY_ENABLED=false
-
-uid="$(id -u)"
-runtime="/run/user/$uid"
-
-if [ -d "$runtime" ] && [ -w "$runtime" ]; then
-    XDG_RUNTIME_DIR="$runtime"
-else
-    XDG_RUNTIME_DIR="/tmp/xdg-runtime-$uid"
-    mkdir -p "$XDG_RUNTIME_DIR"
-    chmod 700 "$XDG_RUNTIME_DIR"
-fi
-
-export XDG_RUNTIME_DIR
-
-exec dbus-run-session -- dwl -s "$HOME/.local/bin/dwl-autostart"
+exec dbus-run-session -- dwl -s ~/.local/bin/dwl-autostart

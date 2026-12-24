@@ -1,75 +1,38 @@
 #!/bin/sh
-host="artix"
-os='Artix Linux'
-if [ -r /proc/sys/kernel/ostype ] && [ -r /proc/sys/kernel/osrelease ]; then
-	IFS= read -r _ostype < /proc/sys/kernel/ostype
-	IFS= read -r _osrel < /proc/sys/kernel/osrelease
-	kernel="$_ostype $_osrel"
+# System summary. .bashrc sources it in a subshell: builtins only, so that a
+# terminal opens fast.
+read -r ostype </proc/sys/kernel/ostype
+read -r release </proc/sys/kernel/osrelease
+IFS=. read -r s _ </proc/uptime
+up=
+for n in "$((s / 86400)) day" "$((s / 3600 % 24)) hour" "$((s / 60 % 60)) minute"; do
+	case $n in
+	0*) ;;
+	1\ *) up="$up, $n" ;;
+	*) up="$up, ${n}s" ;;
+	esac
+done
+up=${up#, }
+
+# Counting the packages takes longer than all the rest: do it when they change.
+db=/var/lib/pacman/local count=~/.cache/fetch
+if [ $count -nt $db ]; then
+	read -r n <$count
 else
-	kernel="$(uname -sr)"
+	set -- $db/*/
+	n=$#
+	{ echo $n >$count; } 2>/dev/null
 fi
 
-if [ -r /proc/uptime ]; then
-	IFS=. read -r _sec _ < /proc/uptime
-	_days=$((_sec / 86400))
-	_hrs=$(((_sec % 86400) / 3600))
-	_mins=$(((_sec % 3600) / 60))
-	uptime=""
-	if [ "$_days" -gt 0 ]; then
-		uptime="$_days day"
-		[ "$_days" -eq 1 ] || uptime="${uptime}s"
-	fi
-	if [ "$_hrs" -gt 0 ]; then
-		uptime="${uptime:+$uptime, }$_hrs hour"
-		[ "$_hrs" -eq 1 ] || uptime="${uptime}s"
-	fi
-	if [ "$_mins" -gt 0 ] || [ -z "$uptime" ]; then
-		uptime="${uptime:+$uptime, }$_mins minute"
-		[ "$_mins" -eq 1 ] || uptime="${uptime}s"
-	fi
-else
-	uptime="$(uptime -p 2>/dev/null | sed 's/^up //')"
-fi
+c='\033[0;34m' b='\033[0;1;34m' g='\033[0;38;2;187;187;187m' r='\033[0m'
+case ${TERM:-dumb} in dumb) c= b= g= r= ;; esac
+printf "
+$c        /\\\\       $b$USER@artix$r
+$c       /  \\\\      ${b}OS:${g}Artix Linux$r
+$c      /\`'.,\\\\     ${b}KERNEL:$g$ostype $release$r
+$c     /     ',    ${b}UPTIME:$g${up:-0 minutes}$r
+$c    /      ,\`\\\\   ${b}PACKAGES:$g$n$r
+$c   /   ,.'\`.  \\\\  ${b}WM:${g}dwl$r
+$c  /.,'\`     \`'.\\\\$r
 
-if [ -d /var/lib/pacman/local ]; then
-	set -- /var/lib/pacman/local/*/
-	if [ -d "$1" ]; then
-		packages=$#
-	else
-		packages=0
-	fi
-elif command -v pacman >/dev/null 2>&1; then
-	packages="$(pacman -Qq 2>/dev/null | wc -l)"
-else
-	packages='n/a'
-fi
-
-bold=''
-blue=''
-grey=''
-reset=''
-case "${TERM:-}" in
-	''|dumb) ;;
-	*)
-		esc=$(printf '\033')
-		bold="${esc}[1m"
-		blue="${esc}[34m"
-		grey="${esc}[38;2;187;187;187m"
-		reset="${esc}[0m"
-		;;
-esac
-lc="${reset}${bold}${blue}"         # labels
-nc="${reset}${bold}${blue}"         # user and hostname
-ic="${reset}${grey}"                # info
-c0="${reset}${blue}"                # first color
-cat <<EOF
-
-${c0}        /\\       ${nc}${USER}@${host}${reset}
-${c0}       /  \\      ${lc}OS:${ic}${os}${reset}
-${c0}      /\`'.,\\     ${lc}KERNEL:${ic}${kernel}${reset}
-${c0}     /     ',    ${lc}UPTIME:${ic}${uptime}${reset}
-${c0}    /      ,\`\\   ${lc}PACKAGES:${ic}${packages}${reset}
-${c0}   /   ,.'\`.  \\  ${lc}WM:${ic}dwl${reset}
-${c0}  /.,'\`     \`'.\\${reset}
-
-EOF
+"

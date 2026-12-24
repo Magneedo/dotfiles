@@ -1,49 +1,62 @@
 #!/bin/sh
-# Blue light filter strength, 0 (off) to 100% (MIN kelvin). "down" steps to the
+# Blue light filter strength, 0 (off) to 100% (1500 K). "down" steps to the
 # next stronger level (Mod+Shift+BrightnessDown), "up" to the next weaker one,
 # "menu" picks a level in tofi (the bar's bri left-click), and 0-100 sets it.
 command -v gammastep >/dev/null 2>&1 || exit 1
-LEVELS="0 10 25 50 75 100"
-MIN=1500
-MAX=6500
-STATE="$HOME/.local/state/bluefilter.level"
-mkdir -p "${STATE%/*}"
+state=~/.local/state/bluefilter.level # "level [pid]"
 
-level() {
-  L="$(cat "$STATE" 2>/dev/null || true)"
-  case "$L" in ''|*[!0-9]*|0?*) L=0 ;; esac
-  [ "$L" -le 100 ] || L=100
-}
+current() {
+	level= pid=
+	read -r level pid <$state
+	case $level in '' | *[!0-9]* | 0?*) level=0 ;; esac
+	[ "$level" -le 100 ] || level=100
+	case $pid in *[!0-9]*) pid= ;; esac
+} 2>/dev/null
 
-if [ "${1:-}" = menu ]; then
-  level
-  [ "$L" -gt 0 ] && cur="$L%" || cur=off
-  pick=$(
-    printf '%s\n' off 10% 25% 50% 75% 100% |
-      flock -n -E 0 -o "${XDG_RUNTIME_DIR:?}/tofi-bluefilter.lock" \
-        tofi --history=false --prompt-text "filter: $cur " \
-          --require-match=true --auto-accept-single=false
-  )
-  case "$pick" in
-    '') exit 0 ;;
-    off) set -- 0 ;;
-    *) set -- "${pick%\%}" ;;
-  esac
+case ${1-} in
+up | down) ;;
+menu)
+	current
+	[ "$level" = 0 ] && level=off || level=$level%
+	set -- "$(printf '%s\n' off 10% 25% 50% 75% 100% | tofi --prompt-text "filter: $level ")"
+	case $1 in
+	'') exit ;;
+	off) set -- 0 ;;
+	*) set -- "${1%\%}" ;;
+	esac
+	;;
+'' | *[!0-9]* | 0?*) echo "Usage: bluefilter up|down|menu|0-100" >&2; exit 1 ;;
+esac
+
+# Serialize concurrent runs (held key), stop the previous gammastep, then start
+# the next one without holding this lock across gammastep.
+[ -d ~/.local/state ] || mkdir -p ~/.local/state
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/bluefilter.lock"
+flock 9
+current
+old=$level
+case $1 in
+down) for l in 10 25 50 75 100; do [ $l -le "$level" ] || { level=$l; break; }; done ;;
+up) for l in 75 50 25 10 0; do [ $l -ge "$level" ] || { level=$l; break; }; done ;;
+*) level=$1 ;;
+esac
+[ "$level" -le 100 ] || level=100
+
+# Just before it becomes gammastep, the last run is still called bluefilter. A
+# zombie (Z) is over, though its parent hasn't noticed.
+alive() {
+	read -r _ comm now _ <"/proc/$pid/stat" && case $comm$now in '(bluefilter)'[!Z] | '(gammastep)'[!Z]) ;; *) return 1 ;; esac
+} 2>/dev/null
+if [ "$pid" ]; then
+	[ "$pid" != $$ ] && alive && kill "$pid" && while alive; do sleep .01; done
+elif [ "$old" != 0 ]; then
+	# One-time migration from an older state file without a saved PID.
+	pkill -x gammastep && pidwait -x gammastep
 fi
 
-# A held key starts runs at once; take turns so each steps from the last.
-exec 9>"${XDG_RUNTIME_DIR:?}/bluefilter.lock"
-flock 9
-level
-case "${1:-}" in
-  down) for l in $LEVELS; do [ "$l" -gt "$L" ] && { L=$l; break; }; done ;;
-  up) n=0; for l in $LEVELS; do [ "$l" -lt "$L" ] && n=$l; done; L=$n ;;
-  ''|*[!0-9]*|0?*) echo "Usage: $(basename "$0") up|down|menu|0-100" >&2; exit 1 ;;
-  *) L=$1; [ "$L" -le 100 ] || L=100 ;;
-esac
-printf '%s' "$L" > "$STATE"
-
-# On Wayland gammastep -O keeps running, since the gamma resets when it exits.
-pkill -x gammastep && pidwait -x gammastep
-[ "$L" -gt 0 ] || exit 0
-exec gammastep -P -O $((MAX - L * (MAX - MIN) / 100)) 9>&-
+if [ "$level" = 0 ]; then
+	printf '0\n' >"$state.tmp" && mv -f "$state.tmp" "$state"
+	exit 0
+fi
+printf '%s %s\n' "$level" "$$" >"$state.tmp" && mv -f "$state.tmp" "$state"
+exec gammastep -P -O $((6500 - level * 50)) 9>&-

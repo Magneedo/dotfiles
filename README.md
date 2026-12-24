@@ -15,6 +15,15 @@ git clone https://github.com/Magneedo/dotfiles ~/Projects/dotfiles
 cp ~/Projects/dotfiles/home/.config/foot/foot.ini ~/.config/foot/
 ```
 
+`statusd`, `mcp-lazy` and the emoji picker's list are built, for which you need
+Rust and Python:
+
+```sh
+cd ~/Projects/dotfiles
+cargo install --locked --no-track --force --path . --root ~/.local
+python3 scripts/characters.py
+```
+
 Many files assume the user `bren` and the path `~/Projects/dotfiles`; brenOS
 renames them for another user.
 
@@ -23,25 +32,27 @@ renames them for another user.
 | Path | What it holds |
 | --- | --- |
 | `home/` | Mirrors `~`: shell profile, `.config/` (foot, tofi, mako, lf, mpv, swaylock, btop, OBS) and the scripts in `.local/bin` |
-| `etc/` | Mirrors `/etc`: doas, nftables, sysctl, cron, runit services |
+| `etc/` | Mirrors `/etc`: doas, nftables, sysctl, cron, runit services, pacman hook |
 | `usr/` | Mirrors `/usr/local`: backup, snapshot, network and power helpers that run as root |
-| `scripts/` | Installers for the parts that need root or a one-time setup |
-| `tests/` | Tests for the power-profile and weekly-snapshot helpers |
-| `docs/` | Notes on this machine: [overview](docs/machine-notes.md), [runit](docs/runit.md), [power profiles](docs/power-profiles.md), [storage and backups](docs/storage-maintenance.md) |
+| `src/` | `statusd` and `mcp-lazy`, in Rust |
+| `scripts/` | Emoji list, and one-time setup of the backup drive |
+| `tests/` | Tests for the power-profile and weekly-snapshot helpers, and for `mcp-lazy` (`cargo test`) |
+| `docs/` | [This machine](docs/machine.md): disk, services, power profiles, backups, why Rust |
 
-## Scripts in `home/.local/bin`
+## Programs in `~/.local/bin`
 
-| Script | What it does |
+| Program | What it does |
 | --- | --- |
 | `dwl-session`, `dwl-autostart` | Start dwl at login, then the bar, notifications, wallpaper and status |
 | `statusd` | Status text for the bar, with click and scroll actions |
 | `bar-panel` | Calendar and notification history cards for the bar's clock |
-| `tofi-power`, `tofi-power-profile`, `tofi-net`, `tofi-audio`, `tofi-emoji` | Menus: power, power profile, network, audio output, emoji and symbols |
-| `screenshots`, `bluefilter`, `wallpaper`, `fetch` | Region screenshot to file and clipboard, blue light filter, wallpaper, system summary |
+| `tofi-power`, `tofi-power-profile`, `tofi-net`, `tofi-audio`, `tofi-emoji`, `tofi-rank` | Menus: power, power profile, network, audio output, emoji and symbols, and launcher history ranking |
+| `screenshots`, `bluefilter`, `fetch` | Region screenshot to file and clipboard, blue light filter, system summary |
 | `tv` | Pick a channel, movie or episode in fzf and play it in mpv |
-| `windows`, `windows-rdp-ready` | Start the Windows VM in QEMU and open it over RDP once the guest answers |
+| `windows` | Start the Windows VM in QEMU and open it over RDP once the guest answers |
 | `dotfiles-drift` | List live files that differ from their copy here |
-| `brenbots`, `agentdesk`, `agent-notify`, `mcp-lazy`, `mailbox`, `no-ai-attribution` | Tools for the coding agents: their tmux popup, a headless desktop for them, notifications, on-demand MCP servers, mail over SSH, and a commit hook |
+| `bitwarden`, `brave`, `freerdp`, `t3-code`, `transmission` | App launcher links and wrappers |
+| `brenbots`, `agentdesk`, `agent-notify`, `mcp-lazy`, `mailbox`, `no-agent-files`, `no-ai-attribution` | Tools for the coding agents: their tmux popup, a headless desktop for them, notifications, on-demand MCP servers, mail over SSH, and commit hooks |
 
 ## Keeping it current
 
@@ -62,6 +73,4 @@ Colors and font follow stock dwl: `#222222` background, `#444444` lines,
 
 ## License
 
-MIT: see [LICENSE](LICENSE). The character list for the emoji picker is built
-from Unicode data under
-[its own license](home/.local/share/tofi/LICENSE.unicode).
+MIT: see [LICENSE](LICENSE).

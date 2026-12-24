@@ -1,32 +1,19 @@
 #!/bin/sh
-# List mirrored files in ~/Projects/dotfiles whose live copy differs or is missing.
-# Exits 1 if any do. Files this user can't read are listed but don't count.
-set -eu
-
-cd "$HOME/Projects/dotfiles"
-files=$(git ls-files -- home etc usr)
-rc=0
-while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    case $f in
-        home/*) live=$HOME/${f#home/} ;;
-        *) live=/$f ;;
-    esac
-    if [ -r "$live" ]; then
-        cmp -s "$f" "$live" && continue
-        echo "differs    $live"
-    else
-        # It's missing only if the nearest path that exists is a folder we can search.
-        d=$live
-        while [ ! -e "${d:-/}" ]; do d=${d%/*}; done
-        if [ "$d" = "$live" ] || [ ! -x "${d:-/}" ]; then
-            echo "unreadable $live"
-            continue
-        fi
-        echo "missing    $live"
-    fi
-    rc=1
-done <<EOT
-$files
-EOT
-exit "$rc"
+# List mirrored files in ~/Projects/dotfiles whose live copy differs or is
+# missing, and builds older than their source. Exits 1 if there are any; a file
+# this user can't read doesn't count.
+cd ~/Projects/dotfiles/home || exit
+drift=$({
+	# btop and OBS rewrite these; also skip gitignored editor/secret files.
+	diff -rq --no-dereference -x '*.swp' -x '*~' -x windows-rdp.env -x hosts.yml \
+		-x btop.conf -x basic.ini -x user.ini -x Untitled.json . ~
+	diff -rq --no-dereference -x '*.swp' -x '*~' ../etc /etc
+	diff -rq --no-dereference -x '*.swp' -x '*~' ../usr /usr
+	find ../Cargo.* ../src -type f \( -newer ~/.local/bin/statusd -o -newer ~/.local/bin/mcp-lazy \) \
+		-printf 'statusd and mcp-lazy are older than %f\n'
+	[ ! ../scripts/characters.py -nt ~/.local/share/tofi/characters.txt ] || echo 'characters.txt is older than characters.py'
+	grep -vxFf ~/.config/btop/btop.conf .config/btop/btop.conf | sed 's/^/btop.conf lacks /'
+} 2>&1 | grep -v '^Only in /')
+[ "$drift" ] || exit 0
+echo "$drift"
+! echo "$drift" | grep -qv '^diff: '

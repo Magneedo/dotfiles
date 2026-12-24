@@ -1,53 +1,26 @@
 #!/bin/sh
+# lf runs this with the file, the width and the height.
+image() { exec chafa --animate=off --size="$2x$3" -- "$1"; }
+page() { fold -w "$width" "$@" | head -n "$height"; }
+pdf() { pdftotext -l 10 -- "$1" - 2>/dev/null | page; }
+width=${2:-80} height=${3:-24}
 
-file=$1
-width=${2:-80}
-height=${3:-24}
-
-case "$width" in *[!0-9]*) width=80 ;; esac
-case "$height" in *[!0-9]*) height=24 ;; esac
-[ "$width" -gt 0 ] 2>/dev/null || width=80
-[ "$height" -gt 0 ] 2>/dev/null || height=24
-
-[ -e "$file" ] || exit 1
-
-if [ -d "$file" ]; then
-    ls -lah --group-directories-first --color=always -- "$file" |
-        head -n "$height"
-    exit
+if [ -d "$1" ]; then
+	ls -lah --group-directories-first --color=always -- "$1" | head -n "$height"
+	exit
 fi
-
-case "$file" in
-    *.jpg|*.JPG|*.jpeg|*.JPEG|*.png|*.PNG|*.webp|*.WEBP|*.gif|*.GIF)
-        exec chafa --animate=off --size="${width}x${height}" -- "$file"
-        ;;
-    *.pdf|*.PDF)
-        pdftotext -l 10 -- "$file" - 2>/dev/null |
-            fold -w "$width" |
-            awk -v h="$height" 'NR <= h; NR == h { exit }'
-        exit
-        ;;
-esac
-
-mime=$(file --mime-type -Lb -- "$file")
-
-case "$mime" in
-    image/*)
-        exec chafa --animate=off --size="${width}x${height}" -- "$file"
-        ;;
-
-    text/*|application/json|application/xml|application/x-shellscript|inode/x-empty)
-        fold -w "$width" -- "$file" |
-            awk -v h="$height" 'NR <= h; NR == h { exit }'
-        ;;
-
-    application/pdf)
-        pdftotext -l 10 -- "$file" - 2>/dev/null |
-            fold -w "$width" |
-            awk -v h="$height" 'NR <= h; NR == h { exit }'
-        ;;
-
-    *)
-        exec file --brief -- "$file"
-        ;;
+case $1 in
+*.jpg | *.JPG | *.jpeg | *.JPEG | *.png | *.PNG | *.webp | *.WEBP | *.gif | *.GIF | *.svg | *.SVG | *.xpm) image "$@" ;;
+*.pdf | *.PDF) pdf "$1" ;;
+*)
+	if grep -Iq . -- "$1"; then
+		page -- "$1"
+	else
+		case $(file --mime-type -Lb -- "$1") in
+		image/*) image "$@" ;;
+		application/pdf) pdf "$1" ;;
+		*) exec file --brief -- "$1" ;;
+		esac
+	fi
+	;;
 esac

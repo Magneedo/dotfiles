@@ -1,96 +1,40 @@
 #!/bin/sh
-set -eu
+# dwl runs this at start, with its status on standard input for the bar. D-Bus
+# starts the desktop portals when an app wants them.
+exec >"$XDG_RUNTIME_DIR/session.log" 2>&1
+visible=$XDG_RUNTIME_DIR/dwl-visible-${WAYLAND_DISPLAY##*/}
+session=$XDG_RUNTIME_DIR/dwl-session-env
+rm -f "$visible"
 
-uid="$(id -u)"
-logdir="${XDG_RUNTIME_DIR:-/tmp}"
-visible="$logdir/dwl-visible-${WAYLAND_DISPLAY##*/}"
-rm -f "$visible" "$visible.tmp"
-
-dbus-update-activation-environment \
-    WAYLAND_DISPLAY \
-    XDG_CURRENT_DESKTOP \
-    XDG_SESSION_DESKTOP \
-    XDG_SESSION_TYPE \
-    XDG_RUNTIME_DIR \
-    >/dev/null 2>&1 || true
-
+dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR
 # The session's display and bus, for agents started over SSH (brenbots).
-session="$logdir/dwl-session-env"
-export -p | grep -E '^export (WAYLAND_DISPLAY|DISPLAY|DBUS_SESSION_BUS_ADDRESS)=' \
-    >"$session" || true
+export -p | grep -E '^export (WAYLAND_DISPLAY|DISPLAY|DBUS_SESSION_BUS_ADDRESS)=' >"$session"
 
-command -v brightnessctl >/dev/null 2>&1 &&
-    brightnessctl set 1% >/dev/null 2>&1 || true
-
-if ! pgrep -u "$uid" -x pipewire >/dev/null 2>&1; then
-    pipewire >"$logdir/pipewire.log" 2>&1 &
-fi
-
-i=0
-while [ ! -S "$logdir/pipewire-0" ] && [ "$i" -lt 40 ]; do
-    sleep 0.05
-    i=$((i + 1))
-done
-
-if ! pgrep -u "$uid" -x wireplumber >/dev/null 2>&1; then
-    wireplumber >"$logdir/wireplumber.log" 2>&1 &
-fi
-
-if ! pgrep -u "$uid" -x pipewire-pulse >/dev/null 2>&1; then
-    pipewire-pulse >"$logdir/pipewire-pulse.log" 2>&1 &
-fi
-
-if ! pgrep -u "$uid" -f '^(/usr/lib/)?xdg-desktop-portal-wlr([[:space:]]|$)' >/dev/null 2>&1; then
-    /usr/lib/xdg-desktop-portal-wlr \
-        >"$logdir/xdg-desktop-portal-wlr.log" 2>&1 &
-fi
-
-if ! pgrep -u "$uid" -f '^(/usr/lib/)?xdg-desktop-portal([[:space:]]|$)' >/dev/null 2>&1; then
-    /usr/lib/xdg-desktop-portal --replace \
-        >"$logdir/xdg-desktop-portal.log" 2>&1 &
-fi
-
-foot --server >/dev/null 2>&1 &
-mako >"$logdir/mako.log" 2>&1 &
-"$HOME/.local/bin/wallpaper" >/dev/null 2>&1 &
+brightnessctl -q set 1%
+pipewire & # and with it, by its own config, WirePlumber and the PulseAudio server
+foot --server &
+mako &
+swaybg -i ~/Pictures/Screensaver/Screensaver -m fill &
+statusd &
 # Lock after 10 idle minutes and before elogind suspends (lid close); half a
 # minute into the lock, turn the screens off until the next key or movement,
 # or until the laptop wakes from sleep.
 swayidle -w timeout 600 'swaylock -f' \
-    timeout 630 'wlopm --off \*' resume 'wlopm --on \*' \
-    before-sleep 'swaylock -f' after-resume 'wlopm --on \*' >/dev/null 2>&1 &
+	timeout 630 'wlopm --off \*' resume 'wlopm --on \*' \
+	before-sleep 'swaylock -f' after-resume 'wlopm --on \*' &
 
+# Give the bar the status, except the list of windows on screen: that is for
+# notification hooks (agent-notify).
 (
-    "$HOME/.local/bin/statusd" | (
-        # Allow a slow bar startup, then rely on the next status update.
-        IFS= read -r status || exit 0
-        tries=0
-        while ! dwlb -status-checked all "$status"; do
-            tries=$((tries + 1))
-            [ "$tries" -lt 50 ] || break
-            sleep 0.1
-        done
-        exec dwlb -status-stdin all
-    )
-) >"$logdir/dwlb-status.log" 2>&1 &
-
-# Keep the compositor's visibility snapshot for notification hooks.
-(
-    trap 'rm -f "$visible" "$visible.tmp" "$session"' EXIT
-    trap 'exit' HUP INT TERM
-    while IFS= read -r line; do
-        case "$line" in
-        visible | visible\ *)
-            [ "$line" = "${last-}" ] && continue
-            if { printf '%s\n' "$line" >"$visible.tmp" &&
-                mv -f "$visible.tmp" "$visible"; } 2>/dev/null; then
-                last=$line
-            else
-                last=
-                rm -f "$visible" "$visible.tmp" 2>/dev/null || true
-            fi
-            ;;
-        *) printf '%s\n' "$line" ;;
-        esac
-    done
+	trap 'rm -f "$visible" "$visible.tmp" "$session"' EXIT
+	trap exit HUP INT TERM
+	while IFS= read -r line; do
+		case $line in
+		visible | visible\ *)
+			[ "$line" = "$last" ] || { printf '%s\n' "$line" >"$visible.tmp" && mv -f "$visible.tmp" "$visible"; }
+			last=$line
+			;;
+		*) printf '%s\n' "$line" ;;
+		esac
+	done
 ) | dwlb

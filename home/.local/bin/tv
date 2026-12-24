@@ -1,52 +1,25 @@
-#!/bin/sh
-set -eu
-
+#!/bin/bash
 # Pick a live channel, movie or series episode in fzf and play it in mpv. The
 # lists come fresh from the provider's Xtream API, logged in with the account
 # saved in brenTV. The timeout waits out a brenTV refresh that holds its database.
-IFS='|' read -r api user pass <<EOF
-$(sqlite3 -readonly -cmd '.timeout 10000' ~/.local/share/xyz.brendynmarroquin.brentv/db_rust.sqlite \
-    "SELECT url, username, password FROM sources WHERE enabled LIMIT 1")
-EOF
-base=${api%/player_api.php}
-get() {
-    curl -fsSG --data-urlencode "username=$user" --data-urlencode "password=$pass" "$@" "$api"
+IFS='|' read -r api user pass < <(sqlite3 -readonly -cmd '.timeout 10000' \
+	~/.local/share/xyz.brendynmarroquin.brentv/db_rust.sqlite \
+	"SELECT url, username, password FROM sources WHERE enabled LIMIT 1")
+[ -n "$api" ] || { echo 'tv: no enabled source in brenTV database' >&2; exit 1; }
+
+list() {
+	curl -fsSG --data-urlencode "username=$user" --data-urlencode "password=$pass" -d action="$1" "$api" "${@:3}" |
+		jq -r "$2"
 }
-
-tmp=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/tv.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
-trap 'exit 1' HUP INT TERM
-
-# Keep account details out of the temporary lists.
-get -d action=get_live_streams |
-    jq -r 'arrays[] | "Live \(.name) \(.stream_id).ts"' \
-    > "$tmp/live" &
-p1=$!
-get -d action=get_vod_streams |
-    jq -r 'arrays[] | "Movie \(.name) \(.stream_id).\(.container_extension)"' \
-    > "$tmp/vod" &
-p2=$!
-get -d action=get_series |
-    jq -r 'arrays[] | "Series \(.name) \(.series_id)"' \
-    > "$tmp/series" &
-p3=$!
-wait "$p1" "$p2" "$p3"
-
-sel=$(cat "$tmp/live" "$tmp/vod" "$tmp/series" | fzf --with-nth=..-2) || exit 0
-rm -rf "$tmp"
-trap - EXIT
-case $sel in
-Live*) kind=live ;;
-Movie*) kind=movie ;;
-Series*)
-    kind=series
-    sel=$(
-        get -d action=get_series_info -d "series_id=${sel##* }" |
-            jq -r '.episodes[]?[] | "Episode \(.title) \(.id).\(.container_extension)"' |
-            fzf --with-nth=2..-2
-    ) || exit 0
-    ;;
-*) exit 1 ;;
-esac
-title=${sel% *}
-exec mpv --force-media-title="${title#* }" "$base/$kind/$user/$pass/${sel##* }"
+# Each line ends in the file to play, or the series; fzf doesn't show it.
+pick=$(cat <(list get_live_streams 'arrays[] | "Live \(.name) \(.stream_id).ts"') \
+	<(list get_vod_streams 'arrays[] | "Movie \(.name) \(.stream_id).\(.container_extension)"') \
+	<(list get_series 'arrays[] | "Series \(.name) \(.series_id)"') |
+	fzf --with-nth=..-2) || exit 0
+kind=${pick%% *}
+if [ "$kind" = Series ]; then
+	pick=$(list get_series_info '.episodes[]?[] | "Episode \(.title) \(.id).\(.container_extension)"' \
+		-d series_id="${pick##* }" | fzf --with-nth=2..-2) || exit 0
+fi
+title=${pick% *}
+exec mpv --force-media-title="${title#* }" "${api%/player_api.php}/${kind,}/$user/$pass/${pick##* }"

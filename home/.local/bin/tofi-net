@@ -1,26 +1,23 @@
 #!/bin/sh
-set -eu
-
-ssid=$(iw dev wlan0 link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p') || ssid=""
-# How it's connected, named as on the bar (statusd's net_str).
-dev=$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p') || dev=""
-case $dev in
-'') via=off ;;
-eth* | en*) via=eth ;;
-wl*) via=wifi ;;
-*) via=$dev ;;
+# The prompt has the Wi-Fi network and, as on the bar, how it's connected.
+nl='
+'
+wifi=$(iw dev wlan0 link 2>/dev/null)
+case $wifi in
+*SSID:*) wifi=${wifi#*SSID: } wifi="${wifi%%"$nl"*} " ;;
+*) wifi= ;;
 esac
-selection=$(
-    {
-        for conf in /etc/wpa_supplicant/*.conf; do
-            [ -e "$conf" ] && basename "$conf" .conf
-        done
-        echo eth
-    } |
-        flock -n -E 0 -o "${XDG_RUNTIME_DIR:?}/tofi-net.lock" \
-            tofi --history=false --prompt-text "network: ${ssid:+$ssid }[$via] " \
-                --require-match=true --auto-accept-single=false
+via=$(ip -o route get 1.1.1.1 2>/dev/null)
+case $via in
+*" dev eth"* | *" dev en"*) via=eth ;;
+*" dev wl"*) via=wifi ;;
+*" dev "*) via=${via#* dev } via=${via%% *} ;;
+*) via=off ;;
+esac
+network=$(
+	{
+		for f in /etc/wpa_supplicant/*.conf; do [ ! -e "$f" ] || basename "$f" .conf; done
+		echo eth
+	} | tofi --prompt-text "network: $wifi[$via] "
 )
-
-[ -n "$selection" ] || exit 0
-exec net "$selection"
+[ -z "$network" ] || exec net "$network"

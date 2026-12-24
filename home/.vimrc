@@ -1,4 +1,3 @@
-set nocompatible
 
 let mapleader=","
 
@@ -14,7 +13,6 @@ augroup END
 
 filetype plugin indent on
 syntax enable
-set regexpengine=0
 
 set ruler
 set showcmd
@@ -28,13 +26,10 @@ set smartcase
 set hlsearch
 set incsearch
 set lazyredraw
-set magic
 set showmatch
 set matchtime=2
-set noerrorbells
 set novisualbell
 set t_vb=
-set foldcolumn=0
 
 set nobackup
 set nowritebackup
@@ -51,7 +46,6 @@ set smartindent
 set wrap
 set linebreak
 set breakindent
-set textwidth=0
 
 set formatoptions-=c
 set formatoptions-=r

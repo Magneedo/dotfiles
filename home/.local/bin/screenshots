@@ -1,14 +1,9 @@
 #!/bin/sh
-set -eu
-dir="$HOME/Pictures/Screenshots"
-mkdir -p "$dir"
-geom="$(slurp 2>/dev/null || true)"
-[ -n "$geom" ] || exit 0
-file="$(mktemp "$dir/screenshot-$(date +%F_%H-%M-%S)-XXXXXX.png")"
-if grim -g "$geom" "$file"; then
-    wl-copy -t image/png < "$file"
-else
-    status=$?
-    rm -f -- "$file"
-    exit "$status"
-fi
+# Save the picked area to a file and the clipboard.
+umask 077
+area=$(slurp) || exit 0
+dir=~/Pictures/Screenshots
+[ -d $dir ] || mkdir -p $dir
+file=$dir/screenshot-$(date +%F_%H-%M-%S-%N).png
+grim -g "$area" $file || { rm -f $file; exit 1; }
+wl-copy -t image/png <$file

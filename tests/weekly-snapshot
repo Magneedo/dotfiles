@@ -1,0 +1,103 @@
+#!/bin/sh
+# Test weekly-snapshot in a sandbox. This file also plays the commands it runs,
+# steered by /run/settings; the host's snapshots are not touched.
+if [ -z "$SANDBOX" ]; then
+	cd "$(dirname "$0")/.." || exit
+	set -- --setenv SANDBOX 1
+	for name in date findmnt mountpoint df sync cp btrfs; do
+		set -- "$@" --ro-bind /usr/bin/$name /mnt/$name --ro-bind tests/weekly-snapshot /usr/bin/$name
+	done
+	exec bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --die-with-parent --ro-bind / / \
+		--dev /dev --proc /proc --tmpfs /run --tmpfs /.snapshots --tmpfs /boot \
+		--tmpfs /var/lib/pacman --tmpfs /mnt "$@" sh tests/weekly-snapshot
+fi
+
+now=1789941600 week=604800 weekly=/.snapshots/weekly lock=/var/lib/pacman/db.lck
+[ ! -e /run/settings ] || . /run/settings
+case ${0##*/} in
+date) [ "$3" != '7 days ago' ] || now=$((now - week)); exec /mnt/date -u -d "@$now" +%FT%TZ ;;
+findmnt)
+	case $2 in
+	FSTYPE) echo ${fstype:-btrfs} ;;
+	UUID) echo ID ;;
+	*) echo "${subvolume:-/@snapshots} ID" ;;
+	esac
+	exit
+	;;
+mountpoint) exit ${no_boot:-0} ;;
+df) echo Avail ${free:-400000000}; exit ;;
+sync) exit ;;
+cp)
+	[ "$1" != -a ] || case $copy in fail) exit 1 ;; kill) kill $PPID; exit 1 ;; esac
+	exec /mnt/cp "$@"
+	;;
+btrfs)
+	case "$1 $2" in
+	*rootid) [ "$3" = / ] && echo 5 || echo ${home:-5} ;;
+	*snapshot)
+		mkdir -p $4/var/lib/pacman $4/home/bren $4/boot
+		cp $lock $4/var/lib/pacman && echo data >$4/home/bren/file && sleep ${slow:-0}
+		;;
+	*set) echo $5=$6 >$4/ro ;;
+	*get) cat $4/ro ;;
+	*delete) set -- $(realpath $4) && [ ${1%/*} = $weekly ] && rm -r $1 ;; # it follows links
+	esac
+	exit
+	;;
+esac
+
+set_() { echo "$*" >>/run/settings; }
+run() { usr/local/sbin/weekly-snapshot >/run/log 2>&1 && echo ok || echo no; }
+count() { ls $weekly | grep -c ^20; }
+fail() { echo "FAILED $*"; failed=1; }
+is() { # is NAME WANT GOT, and nothing unfinished may be left
+	[ "$2" = "$3" ] || fail "$1: want '$2', got '$3'"
+	[ ! -e $weekly/.pending ] && [ ! -e $lock ] || fail "$1: left something behind"
+}
+
+for name in vmlinuz-linux intel-ucode.img booster-linux.img; do echo $name >/boot/$name; done
+mkdir -p /.snapshots/manual
+is first ok "$(run)"
+first=$(echo $weekly/20*)
+is contents 'data ro=true' "$(echo $(cat $first/home/bren/file $first/ro))"
+diff -r /boot $first/boot && [ ! -e $first$lock ] || fail 'boot files or package lock'
+set_ 'now=$((now + week - 1))'
+is 'not due' 'ok 1' "$(run) $(count)"
+set_ 'now=$((now + 1))'
+is due 'ok 2' "$(run) $(count)"
+set_ 'now=$((now + 8 * week))'
+is 'one for all missed weeks' 'ok 3' "$(run) $(count)"
+for i in 1 2 3; do set_ 'now=$((now + week))'; run >/dev/null; done
+is 'four kept' 4 $(count)
+[ ! -e $first ] && [ -e /.snapshots/manual ] || fail 'wrong ones deleted'
+for year in 2001 2002; do mkdir $weekly/$year-01-01T00:00:00Z; echo ro=true >$weekly/$year-01-01T00:00:00Z/ro; done
+is 'interrupted deletion finished' 'ok 4' "$(run) $(count)"
+
+mkdir $weekly/.pending
+set_ subvolume=wrong
+mkdir $weekly/2000-01-01T00:00:00Z && echo ro=true >$weekly/2000-01-01T00:00:00Z/ro
+[ "$(run) $(count)" = 'no 5' ] && [ -d $weekly/.pending ] || fail 'wrong mount deleted files'
+rm -r $weekly/2000-01-01T00:00:00Z
+set_ subvolume=
+is 'unfinished one removed' 'ok 4' "$(run) $(count)"
+ln -s $(ls -d $weekly/20* | head -n 1) $weekly/.pending
+[ "$(run) $(count)" = 'no 4' ] && [ -L $weekly/.pending ] || fail 'symlink followed'
+rm $weekly/.pending
+
+set_ 'now=$((now + week))'
+kept=$(ls $weekly)
+for problem in copy=fail copy=kill free=100 subvolume=wrong no_boot=1 home=6; do
+	set_ $problem
+	is $problem no $(run)
+	set_ ${problem%=*}=
+	[ "$(ls $weekly)" = "$kept" ] || fail "$problem: snapshots changed"
+done
+echo other >$lock
+[ $(run) = no ] && [ $(cat $lock) = other ] && [ "$(ls $weekly)" = "$kept" ] || fail 'pacman running'
+rm $lock
+set_ slow=.2
+for i in 1 2 3 4; do run & done >/run/all
+wait
+is 'four at once' '4 ok, one new' "$(grep -c ok /run/all) ok, $([ $(ls $weekly | grep -cvxF "$kept") = 1 ] && echo one new)"
+[ "$failed" ] || echo 'weekly-snapshot: all passed'
+exit $failed

@@ -16,7 +16,9 @@ start | stop | view)
 	[ "$AGENTDESK_LOCKED" ] || AGENTDESK_LOCKED=1 exec flock -o "$dir/lock" "$0" "$@"
 	;;
 esac
-unset AGENTDESK_LOCKED
+# T3 kills everything that carries this mark once the agent that started it has
+# gone idle; the desk and what runs on it stay for the next one.
+unset AGENTDESK_LOCKED T3CODE_CLAUDE_CLI
 
 user_display=$WAYLAND_DISPLAY
 export WAYLAND_DISPLAY="$dir/wayland-0"

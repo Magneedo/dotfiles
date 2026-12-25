@@ -3,8 +3,8 @@
 # lists come fresh from the provider's Xtream API, logged in with the account
 # saved in brenTV. The timeout waits out a brenTV refresh that holds its database.
 IFS='|' read -r api user pass < <(sqlite3 -readonly -cmd '.timeout 10000' \
-	~/.local/share/xyz.brendynmarroquin.brentv/db_rust.sqlite \
-	"SELECT url, username, password FROM sources WHERE enabled LIMIT 1")
+	~/.local/share/xyz.brendynmarroquin.brentv/state.sqlite \
+	"SELECT value->>'url', value->>'username', value->>'password' FROM json_each((SELECT value FROM part WHERE name = 'sources')) WHERE value->>'enabled' AND value->>'kind' = 'xtream' LIMIT 1")
 [ -n "$api" ] || { echo 'tv: no enabled source in brenTV database' >&2; exit 1; }
 
 list() {

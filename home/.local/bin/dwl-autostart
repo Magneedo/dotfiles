@@ -23,18 +23,20 @@ swayidle -w timeout 600 'swaylock -f' \
 	timeout 630 'wlopm --off \*' resume 'wlopm --on \*' \
 	before-sleep 'swaylock -f' after-resume 'wlopm --on \*' &
 
-# Give the bar the status, except the list of windows on screen: that is for
-# notification hooks (agent-notify).
-(
-	trap 'rm -f "$visible" "$visible.tmp" "$session"' EXIT
-	trap exit HUP INT TERM
-	while IFS= read -r line; do
-		case $line in
-		visible | visible\ *)
-			[ "$line" = "$last" ] || { printf '%s\n' "$line" >"$visible.tmp" && mv -f "$visible.tmp" "$visible"; }
-			last=$line
-			;;
-		*) printf '%s\n' "$line" ;;
-		esac
+# The bar has the status from dwl itself and keeps the list of windows on screen
+# in a file, for notification hooks (agent-notify). One that ends while dwl runs
+# (a crash, an update) comes back after a second; one that cannot start is tried
+# again ever later, up to a minute.
+trap 'rm -f "$visible" "$visible.tmp" "$session"' EXIT
+trap exit HUP INT TERM
+delay=1
+while kill -0 "$PPID" 2>/dev/null; do
+	start=$(date +%s)
+	dwlb -ipc -visible-file "$visible"
+	[ $(($(date +%s) - start)) -lt 60 ] || delay=1
+	i=0
+	while [ $((i += 1)) -le $delay ] && kill -0 "$PPID" 2>/dev/null; do
+		sleep 1
 	done
-) | dwlb
+	delay=$((delay < 30 ? delay * 2 : 60))
+done

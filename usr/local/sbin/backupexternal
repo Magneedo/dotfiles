@@ -13,6 +13,10 @@ umask 077
 dev=/dev/disk/by-label/brenbackup
 mnt=/run/backupexternal
 snap=/.snapshots/backupexternal
+# The VM may have a subvolume of its own, @vm, which a snapshot of / leaves out.
+vm=/home/bren/VM
+vmsnap=$snap-vm
+split=
 
 [ -e "$dev" ] || { echo 'Plug in the brenbackup drive first.' >&2; exit 1; }
 # Never back up empty mount points in place of the user's files.
@@ -28,6 +32,14 @@ for dir do
         [ "$(btrfs inspect-internal rootid "$dir")" = "$root_id" ] ||
         { echo "$dir must belong to the root subvolume." >&2; exit 1; }
 done
+if mountpoint -q "$vm"; then
+    [ "$(findmnt -nro FSROOT,UUID -M "$vm")" = "/@vm $root_uuid" ] ||
+        { echo "$vm must be @vm on the root filesystem." >&2; exit 1; }
+    split=$vmsnap
+elif findmnt -s -M "$vm" >/dev/null; then
+    echo "Mount $vm first." >&2
+    exit 1
+fi
 exec 9>/run/backupexternal.lock
 flock -n 9 || { echo 'A backup is already running.' >&2; exit 1; }
 
@@ -36,7 +48,9 @@ flock -n 9 || { echo 'A backup is already running.' >&2; exit 1; }
 cleanup() {
     if mountpoint -q "$mnt"; then umount "$mnt"; fi
     rmdir "$mnt" 2>/dev/null || :
-    if [ -d "$snap" ]; then btrfs subvolume delete "$snap" >/dev/null; fi
+    for s in "$snap" "$vmsnap"; do
+        if [ -d "$s" ]; then btrfs subvolume delete "$s" >/dev/null; fi
+    done
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -51,20 +65,29 @@ restic unlock
 # copied as it was at one moment. Its directories are bound over the real
 # paths in a private mount namespace, so the backup records the real paths.
 btrfs subvolume snapshot -r / "$snap" >/dev/null
+if [ -n "$split" ]; then btrfs subvolume snapshot -r "$vm" "$split" >/dev/null; fi
+# From here on only the snapshots count, whatever happens to the mounts.
+saved=${split:-$snap$vm}
+if [ -d "$saved" ] && [ -z "$(ls -A "$saved")" ]; then
+    echo "$vm is empty. Mount it first, or remove the folder if the VM is gone." >&2
+    exit 1
+fi
 # Btrfs leaves empty directories with inode 2 for nested subvolumes.
 # Refuse an incomplete backup before saving or pruning any snapshots.
-for dir do
-    nested=$(find "$snap$dir" -xdev \
+for dir in "$snap/home/bren" "$snap/etc" "$snap/usr/local" "$snap/root" ${split:+"$split"}; do
+    nested=$(find "$dir" -xdev \
         \( -path "$snap/home/bren/.cache" -o -path "$snap/home/bren/.local/share/Steam" \) -prune \
         -o -type d -inum 2 -print -quit)
-    [ -z "$nested" ] || { echo "Nested subvolume needs a separate backup: ${nested#"$snap"}" >&2; exit 1; }
+    [ -z "$nested" ] || { echo "Nested subvolume needs a separate backup: ${nested#/.snapshots/}" >&2; exit 1; }
 done
+# Nothing else is mounted inside them there, so restic may follow the VM's.
 unshare -m sh -ec '
-    snap=$1; shift
+    snap=$1 vm=$2 split=$3; shift 3
     for p do mount --bind "$snap$p" "$p"; done
-    exec restic backup --one-file-system --exclude-caches \
+    if [ -n "$split" ]; then mount --bind "$split" "$vm"; fi
+    exec restic backup --exclude-caches \
         --exclude=/home/bren/.cache --exclude=/home/bren/.local/share/Steam \
-        "$@"' sh "$snap" "$@"
+        "$@"' sh "$snap" "$vm" "$split" "$@"
 restic forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 12
 # Reads a random 5% of the stored data each run, so corruption shows up over time.
 restic check --read-data-subset=5%

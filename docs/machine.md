@@ -62,8 +62,9 @@ font change.
   labelled `brenbackup` with restic, encrypted with `/etc/usb-backup/password`
   (also in Bitwarden). It leaves out `.cache`, Steam and folders with a
   `CACHEDIR.TAG`, keeps 7 daily, 4 weekly and 12 monthly backups, and reads back
-  a random 5%. Shut down VMs first. It stops if it finds a nested subvolume,
-  which a snapshot would miss.
+  a random 5%. Shut down VMs first. `~/VM` may be the subvolume `@vm` with its
+  own line in fstab: it is saved too. It stops if `~/VM` is empty or not mounted,
+  and if it finds a nested subvolume, which a snapshot would miss.
   `doas scripts/install-usb-backup /dev/sdX` prepares a drive and erases it.
 
 A file comes back by copying it from a snapshot's `home/bren/`. For the whole

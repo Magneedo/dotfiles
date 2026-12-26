@@ -1,10 +1,11 @@
 #!/bin/bash
-# Pick a live channel, movie or series episode in fzf and play it in mpv. The
-# lists come fresh from the provider's Xtream API, logged in with the account
-# saved in brenTV. The timeout waits out a brenTV refresh that holds its database.
-IFS='|' read -r api user pass < <(sqlite3 -readonly -cmd '.timeout 10000' \
-	~/.local/share/xyz.brendynmarroquin.brentv/state.sqlite \
-	"SELECT value->>'url', value->>'username', value->>'password' FROM json_each((SELECT value FROM part WHERE name = 'sources')) WHERE value->>'enabled' AND value->>'kind' = 'xtream' LIMIT 1")
+# Pick in fzf and play in mpv. Use a complete brenTV refresh from the last
+# day when available. Pass --refresh to ask the provider directly.
+data=${XDG_DATA_HOME:-"$HOME/.local/share"}
+[[ $data = /* ]] || data=$HOME/.local/share
+IFS='|' read -r source api user pass < <(sqlite3 -readonly -cmd '.timeout 10000' \
+	"$data/xyz.brendynmarroquin.brentv/state.sqlite" \
+	"SELECT value->>'id', value->>'url', value->>'username', value->>'password' FROM json_each((SELECT value FROM part WHERE name = 'sources')) WHERE value->>'enabled' AND value->>'kind' = 'xtream' LIMIT 1")
 [ -n "$api" ] || { echo 'tv: no enabled source in brenTV database' >&2; exit 1; }
 
 list() {
@@ -12,14 +13,26 @@ list() {
 		jq -r "$2"
 }
 # Each line ends in the file to play, or the series; fzf doesn't show it.
-pick=$(cat <(list get_live_streams 'arrays[] | "Live \(.name) \(.stream_id).ts"') \
-	<(list get_vod_streams 'arrays[] | "Movie \(.name) \(.stream_id).\(.container_extension)"') \
-	<(list get_series 'arrays[] | "Series \(.name) \(.series_id)"') |
-	fzf --with-nth=..-2) || exit 0
+catalog() {
+	# Older versions open a window for unknown flags.
+	if [[ $1 != --refresh ]] && brentv --help 2>/dev/null | grep -q -- --list-xtream; then
+		brentv --list-xtream "$source" 2>/dev/null && return
+	fi
+	cat <(list get_live_streams 'arrays[] | "Live \(.name)\t\(.stream_id).ts"') \
+		<(list get_vod_streams 'arrays[] | "Movie \(.name)\t\(.stream_id).\(.container_extension)"') \
+		<(list get_series 'arrays[] | "Series \(.name)\t\(.series_id)"')
+}
+# Split once at the hidden file, even for titles with many words.
+tab=$'\t'
+choose() {
+	fzf --delimiter="$tab" --with-nth=..-2
+}
+pick=$(catalog "$1" | choose) || exit 0
 kind=${pick%% *}
 if [ "$kind" = Series ]; then
-	pick=$(list get_series_info '.episodes[]?[] | "Episode \(.title) \(.id).\(.container_extension)"' \
-		-d series_id="${pick##* }" | fzf --with-nth=2..-2) || exit 0
+	pick=$(list get_series_info '.episodes[]?[] | "\(.title)\t\(.id).\(.container_extension)"' \
+		-d series_id="${pick##*$tab}" | choose) || exit 0
+else
+	pick=${pick#* }
 fi
-title=${pick% *}
-exec mpv --force-media-title="${title#* }" "${api%/player_api.php}/${kind,}/$user/$pass/${pick##* }"
+exec mpv --force-media-title="${pick%$tab*}" "${api%/player_api.php}/${kind,}/$user/$pass/${pick##*$tab}"

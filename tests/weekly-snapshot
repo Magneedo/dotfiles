@@ -1,16 +1,21 @@
 #!/bin/sh
-# Test weekly-snapshot in a sandbox. This file also plays the commands it runs,
-# steered by /run/settings; the host's snapshots are not touched.
-if [ -z "$SANDBOX" ]; then
+# Test weekly-snapshot in a sandbox, whatever the environment or the host hold.
+# There this file also plays, by name, the test itself (snapshot-test) and the
+# commands weekly-snapshot runs, steered by /run/settings.
+case ${0##*/} in
+snapshot-test | date | findmnt | mountpoint | df | sync | cp | btrfs) ;;
+*)
 	cd "$(dirname "$0")/.." || exit
-	set -- --setenv SANDBOX 1
+	set -- --ro-bind tests/weekly-snapshot /mnt/snapshot-test
 	for name in date findmnt mountpoint df sync cp btrfs; do
 		set -- "$@" --ro-bind /usr/bin/$name /mnt/$name --ro-bind tests/weekly-snapshot /usr/bin/$name
 	done
-	exec bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --die-with-parent --ro-bind / / \
+	exec bwrap --clearenv --setenv PATH /usr/bin --unshare-user --uid 0 --gid 0 \
+		--unshare-pid --die-with-parent --ro-bind / / \
 		--dev /dev --proc /proc --tmpfs /run --tmpfs /.snapshots --tmpfs /boot \
-		--tmpfs /var/lib/pacman --tmpfs /mnt "$@" sh tests/weekly-snapshot
-fi
+		--tmpfs /var/lib/pacman --tmpfs /mnt "$@" sh /mnt/snapshot-test
+	;;
+esac
 
 now=1789941600 week=604800 weekly=/.snapshots/weekly lock=/var/lib/pacman/db.lck
 [ ! -e /run/settings ] || . /run/settings
@@ -40,7 +45,12 @@ btrfs)
 		;;
 	*set) echo $5=$6 >$4/ro ;;
 	*get) cat $4/ro ;;
-	*delete) set -- $(realpath $4) && [ ${1%/*} = $weekly ] && rm -r $1 ;; # it follows links
+	*delete) # it follows links
+		case $(realpath $4) in
+		$weekly/?* | /.snapshots/manual | /.snapshots/elsewhere/?*) rm -r $(realpath $4) ;;
+		*) echo $4 >>/run/stray; exit 1 ;;
+		esac
+		;;
 	esac
 	exit
 	;;
@@ -56,7 +66,7 @@ is() { # is NAME WANT GOT, and nothing unfinished may be left
 }
 
 for name in vmlinuz-linux intel-ucode.img booster-linux.img; do echo $name >/boot/$name; done
-mkdir -p /.snapshots/manual
+mkdir -p /.snapshots/manual && echo ro=true >/.snapshots/manual/ro
 is first ok "$(run)"
 first=$(echo $weekly/20*)
 is contents 'data ro=true' "$(echo $(cat $first/home/bren/file $first/ro))"
@@ -86,12 +96,27 @@ rm $weekly/.pending
 
 set_ 'now=$((now + week))'
 kept=$(ls $weekly)
-for problem in copy=fail copy=kill free=100 subvolume=wrong no_boot=1 home=6; do
+for problem in copy=fail copy=kill free=100 subvolume=wrong no_boot=1 home=6 fstype=ext4; do
 	set_ $problem
 	is $problem no $(run)
 	set_ ${problem%=*}=
 	[ "$(ls $weekly)" = "$kept" ] || fail "$problem: snapshots changed"
 done
+# Deletion stops at what this job would not have made.
+for odd in link writable; do
+	case $odd in
+	link) ln -s /.snapshots/manual $weekly/2000-01-01T00:00:00Z ;;
+	writable) mkdir $weekly/2000-01-01T00:00:00Z && echo ro=false >$weekly/2000-01-01T00:00:00Z/ro ;;
+	esac
+	[ "$(run) $(count)" = 'no 5' ] && [ -e /.snapshots/manual ] || fail "deleted a $odd"
+	rm -r $weekly/2000-01-01T00:00:00Z
+done
+mv /boot/vmlinuz-linux /run/kernel
+is 'no kernel' no $(run)
+mv /run/kernel /boot/vmlinuz-linux
+mv $weekly /.snapshots/elsewhere && ln -s elsewhere $weekly
+[ $(run) = no ] || fail 'followed a link to the snapshots'
+rm $weekly && mv /.snapshots/elsewhere $weekly
 echo other >$lock
 [ $(run) = no ] && [ $(cat $lock) = other ] && [ "$(ls $weekly)" = "$kept" ] || fail 'pacman running'
 rm $lock
@@ -99,5 +124,6 @@ set_ slow=.2
 for i in 1 2 3 4; do run & done >/run/all
 wait
 is 'four at once' '4 ok, one new' "$(grep -c ok /run/all) ok, $([ $(ls $weekly | grep -cvxF "$kept") = 1 ] && echo one new)"
+[ ! -e /run/stray ] || fail "deleted $(cat /run/stray)"
 [ "$failed" ] || echo 'weekly-snapshot: all passed'
 exit $failed

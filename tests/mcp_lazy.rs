@@ -5,6 +5,7 @@ use std::{fs, path::PathBuf, thread, time::Duration};
 
 const SERVER: &str = r#"
 echo start >> "$HOME/log"
+[ ! -p "$HOME/gate" ] || read -r _ < "$HOME/gate"
 while read -r line; do
     id=$(echo "$line" | sed -n 's/.*"id": *\("[^"]*"\|[0-9]*\).*/\1/p')
     case $line in
@@ -141,6 +142,47 @@ fn rejects_missing_command() {
             .unwrap();
         assert_eq!(status.code(), Some(2), "{args:?}");
     }
+}
+
+#[test]
+fn answers_calls_held_at_eof() {
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mcp-lazy-held");
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir(&home).unwrap();
+    let mut client = Client::new(&home);
+    assert_eq!(
+        client.ask(INIT),
+        r#"{"jsonrpc":"2.0","id":0,"result":"ok"}"#
+    );
+    // The next server answers nothing before the gate opens.
+    let gate = home.join("gate");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&gate)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut gate = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(gate)
+        .unwrap();
+    // The ping has no newline: its answer shows that the end was seen.
+    let calls = r#"{"id":1,"method":"tools/call","params":{"name":"x"}}
+{"id":2,"method":"ping"}"#;
+    let mut input = client.0.stdin.take().unwrap();
+    input.write_all(calls.as_bytes()).unwrap();
+    drop(input);
+    let mut answer = String::new();
+    client.1.read_line(&mut answer).unwrap();
+    assert!(answer.contains(r#""id": 2"#), "{answer}");
+    gate.write_all(b"\n").unwrap();
+    let mut rest = String::new();
+    client.1.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "{\"id\":1,\"result\":\"ok\"}\n");
+    assert!(client.0.wait().unwrap().success());
+    fs::remove_dir_all(home).unwrap();
 }
 
 #[test]

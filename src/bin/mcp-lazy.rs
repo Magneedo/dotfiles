@@ -525,7 +525,7 @@ fn main() -> ExitCode {
         let mut fds = Vec::new();
         if let Some(server) = &mut proxy.server {
             server.send(b"");
-            if !open && server.unsent.is_empty() {
+            if !open && server.unsent.is_empty() && proxy.held.is_empty() {
                 server.close();
             }
             fds.push(PollFd::new(&server.output, PollFlags::IN));
